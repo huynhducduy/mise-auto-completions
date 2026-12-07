@@ -84,13 +84,13 @@ pub fn diagnose(id: &str) -> Result<()> {
         failure.name, s.canonical, s.version, s.shell
     );
     if let Some(directory) = failure.directory {
-        println!("Directory: {directory:?}");
+        println!("Directory: \"{directory}\"");
     }
-    println!("Executable: {:?}", failure.visible);
-    println!("Installation: {:?}", s.root);
+    println!("Executable: \"{}\"", failure.visible);
+    println!("Installation: \"{}\"", s.root.display());
     script::describe_recipe(s);
     if let Some(helper) = &s.helper {
-        println!("Helper: {helper:?}");
+        println!("Helper: \"{}\"", helper.display());
     }
     println!("Failure: {}", failure.error);
     Ok(())
