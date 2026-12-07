@@ -14,12 +14,16 @@ use std::{
         Arc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const GENERATOR_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMEOUT_COOLDOWN: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const PRUNE_MARKER: &str = ".last-prune";
+const ATTEMPTS_DIR: &str = "attempts";
 type FileIdentity = (u64, u64, i64, i64);
 
 #[derive(Debug)]
@@ -238,7 +242,84 @@ pub fn materialize(s: &Selection) -> Result<PathBuf> {
 }
 
 pub fn retry(s: &Selection) -> Result<PathBuf> {
-    materialize_with_cooldown(s, false)
+    let path = materialize_with_cooldown(s, false)?;
+    prune_cache(&path);
+    Ok(path)
+}
+
+/// Removes cache entries and failure attempt records that have not been
+/// written for `CACHE_MAX_AGE`, at most once per `PRUNE_INTERVAL`. Failures are
+/// ignored: pruning must never affect a completion request.
+///
+/// Age is measured from an entry's creation or last write (its directory's
+/// mtime, which also changes when `last-error` is written or removed), not from
+/// its last use. A script that is still used after more than 30 days is simply
+/// regenerated on its next request.
+///
+/// `script` is the path being returned to the caller; its entry is kept.
+fn prune_cache(script: &Path) {
+    let Some(entry) = script.parent() else {
+        return;
+    };
+    if let Ok(root) = cache_root() {
+        prune_cache_root(&root, Some(entry), SystemTime::now());
+    }
+}
+
+fn prune_cache_root(root: &Path, keep: Option<&Path>, now: SystemTime) {
+    let marker = root.join(PRUNE_MARKER);
+    // Do the cheap check first. A marker dated in the future counts as due.
+    let recent = fs::metadata(&marker)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age < PRUNE_INTERVAL);
+    if recent {
+        return;
+    }
+    // Claim the interval before scanning so concurrent shells skip the work.
+    if fs::write(&marker, b"").is_err() {
+        return;
+    }
+    let is_stale = |path: &Path| {
+        fs::symlink_metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > CACHE_MAX_AGE)
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == PRUNE_MARKER || keep == Some(path.as_path()) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if name == ATTEMPTS_DIR {
+            if kind.is_dir() {
+                prune_attempts(&path, &is_stale);
+            }
+        } else if kind.is_dir() && is_stale(&path) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+fn prune_attempts(dir: &Path, is_stale: &dyn Fn(&Path) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) && is_stale(&path) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn materialize_with_cooldown(s: &Selection, obey_cooldown: bool) -> Result<PathBuf> {
@@ -268,6 +349,7 @@ fn materialize_with_cooldown(s: &Selection, obey_cooldown: bool) -> Result<PathB
         return Err(error);
     }
     let _ = fs::remove_file(failure);
+    prune_cache(&path);
     Ok(path)
 }
 
@@ -307,6 +389,56 @@ pub fn diagnose(s: &Selection) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn backdate(path: &Path, age: Duration) {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn prune_removes_only_stale_entries_once_per_day() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("v1");
+        let day = Duration::from_secs(24 * 60 * 60);
+        let old = root.join("old");
+        let fresh = root.join("fresh");
+        let kept = root.join("kept");
+        let attempts = root.join(ATTEMPTS_DIR);
+        for dir in [&old, &fresh, &kept, &attempts] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(old.join("_tool"), "x").unwrap();
+        fs::write(attempts.join("old-attempt"), "x").unwrap();
+        fs::write(attempts.join("new-attempt"), "x").unwrap();
+        backdate(&old, 31 * day);
+        backdate(&kept, 31 * day);
+        backdate(&attempts.join("old-attempt"), 31 * day);
+        backdate(&attempts, 31 * day);
+
+        prune_cache_root(&root, Some(&kept), SystemTime::now());
+        assert!(!old.exists());
+        assert!(fresh.is_dir());
+        assert!(kept.is_dir());
+        assert!(attempts.is_dir());
+        assert!(!attempts.join("old-attempt").exists());
+        assert!(attempts.join("new-attempt").exists());
+        assert!(root.join(PRUNE_MARKER).is_file());
+
+        // A second call within a day does nothing.
+        fs::create_dir(&old).unwrap();
+        backdate(&old, 31 * day);
+        prune_cache_root(&root, Some(&kept), SystemTime::now());
+        assert!(old.is_dir());
+
+        // Once the marker is a day old, pruning runs again and keeps the marker.
+        backdate(&root.join(PRUNE_MARKER), 2 * day);
+        prune_cache_root(&root, Some(&kept), SystemTime::now());
+        assert!(!old.exists());
+        assert!(kept.is_dir());
+        assert!(root.join(PRUNE_MARKER).is_file());
+    }
 
     #[test]
     fn generator_preserves_argument_and_environment_boundaries() {
