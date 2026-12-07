@@ -1,4 +1,4 @@
-use super::{resolve::Selection, script, Result};
+use super::{ctx, resolve::Selection, script, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{env, fs, io, io::Write, path::Path};
@@ -30,22 +30,30 @@ pub fn record(name: &str, visible: &Path, selection: Selection, error: String) -
     let digest = format!("{:x}", Sha256::digest(&contents));
     let id = &digest[..ID_LEN];
     let dir = script::cache_root()?.join("attempts");
-    fs::create_dir_all(&dir)?;
+    ctx(fs::create_dir_all(&dir), || {
+        format!("creating directory {}", dir.display())
+    })?;
     let path = dir.join(id);
     let existing = match fs::read(&path) {
         Ok(existing) => existing,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(&contents)?;
+            let mut file = ctx(tempfile::NamedTempFile::new_in(&dir), || {
+                format!("creating temporary file in {}", dir.display())
+            })?;
+            ctx(file.write_all(&contents), || {
+                format!("writing temporary file in {}", dir.display())
+            })?;
             match file.persist_noclobber(&path) {
                 Ok(_) => return Ok(id.to_owned()),
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                    fs::read(&path)?
+                    ctx(fs::read(&path), || format!("reading {}", path.display()))?
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    return ctx(Err(error), || format!("writing {}", path.display()));
+                }
             }
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return ctx(Err(error), || format!("reading {}", path.display())),
     };
     if existing != contents {
         return Err("failure attempt ID already in use".into());
@@ -62,12 +70,12 @@ pub fn diagnose(id: &str) -> Result<()> {
         return Err("invalid failure attempt ID".into());
     }
     let path = script::cache_root()?.join("attempts").join(id);
-    let contents = match fs::read(path) {
+    let contents = match fs::read(&path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(format!("no recorded failure for attempt {id}").into());
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return ctx(Err(error), || format!("reading {}", path.display())),
     };
     let failure: Failure = serde_json::from_slice(&contents)?;
     let s = &failure.selection;

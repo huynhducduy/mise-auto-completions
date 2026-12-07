@@ -1,4 +1,4 @@
-use super::{registry::Generator, resolve::Selection, Result, Shell};
+use super::{ctx, registry::Generator, resolve::Selection, Result, Shell};
 use rustix::process::{kill_process_group, Pid, Signal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -102,7 +102,9 @@ impl Drop for Interrupt {
 }
 
 fn identity(path: &Path) -> Result<FileIdentity> {
-    let m = path.metadata()?;
+    let m = ctx(path.metadata(), || {
+        format!("reading metadata of {}", path.display())
+    })?;
     Ok((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
@@ -222,10 +224,16 @@ fn cache_entry(s: &Selection) -> Result<(PathBuf, FileIdentity)> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or("missing cache parent directory")?;
-    fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(bytes)?;
-    file.persist(path)?;
+    ctx(fs::create_dir_all(dir), || {
+        format!("creating directory {}", dir.display())
+    })?;
+    let mut file = ctx(tempfile::NamedTempFile::new_in(dir), || {
+        format!("creating temporary file in {}", dir.display())
+    })?;
+    ctx(file.write_all(bytes), || {
+        format!("writing temporary file in {}", dir.display())
+    })?;
+    ctx(file.persist(path), || format!("writing {}", path.display()))?;
     Ok(())
 }
 
@@ -237,7 +245,7 @@ fn materialize_uncached(
     let source = &s.source;
     let bytes = match &s.generator {
         Some(generator) => generate(s, source, generator)?,
-        None => fs::read(source)?,
+        None => ctx(fs::read(source), || format!("reading {}", source.display()))?,
     };
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err("empty completion script".into());
@@ -344,6 +352,28 @@ pub fn diagnose(s: &Selection) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn missing_source_error_names_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("missing-completion");
+        let selection = Selection {
+            shell: Shell::Bash,
+            canonical: "missing".into(),
+            root: root.path().to_owned(),
+            version: "1".into(),
+            source: source.clone(),
+            generator: None,
+            helper: None,
+        };
+        let error = cache_entry(&selection).unwrap_err().to_string();
+        assert!(error.contains(&source.display().to_string()), "{error}");
+        let error =
+            materialize_uncached(&selection, &root.path().join("out/_missing"), (0, 0, 0, 0))
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains(&source.display().to_string()), "{error}");
+    }
 
     #[test]
     fn generator_preserves_argument_and_environment_boundaries() {

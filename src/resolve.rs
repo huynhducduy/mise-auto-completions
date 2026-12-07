@@ -1,4 +1,4 @@
-use super::{registry, Result, Shell};
+use super::{ctx, registry, Result, Shell};
 use rustix::{
     fs::{accessat, Access, AtFlags, CWD},
     process::{kill_process_group, Pid, Signal},
@@ -254,9 +254,10 @@ struct Offer<'a> {
 }
 
 fn inventory() -> Result<(PathBuf, Inventory)> {
-    let mise = which("mise")
-        .ok_or("mise is missing from PATH")?
-        .canonicalize()?;
+    let mise = which("mise").ok_or("mise is missing from PATH")?;
+    let mise = ctx(mise.canonicalize(), || {
+        format!("resolving {}", mise.display())
+    })?;
     let output = run_with_timeout(
         Command::new(&mise).args(["--dry-run", "ls", "--installed", "--json", "--current"]),
         MISE_TIMEOUT,
