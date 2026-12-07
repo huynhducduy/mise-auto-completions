@@ -1,12 +1,76 @@
 use super::{registry, Result, Shell};
-use rustix::fs::{accessat, Access, AtFlags, CWD};
+use rustix::{
+    fs::{accessat, Access, AtFlags, CWD},
+    process::{kill_process_group, Pid, Signal},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fmt,
+    io::{self, Read, Seek},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
+
+// mise runs on the prompt path, so a hung mise must not freeze the shell.
+const MISE_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Run `cmd` to completion, killing its process group once `timeout` passes.
+/// Output goes to temporary files so neither stream can block the child.
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
+    let describe = |cmd: &Command| {
+        let mut text = cmd.get_program().to_string_lossy().into_owned();
+        for arg in cmd.get_args() {
+            text.push(' ');
+            text.push_str(&arg.to_string_lossy());
+        }
+        text
+    };
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .process_group(0)
+        .spawn()?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "`{}` timed out after {} seconds",
+                    describe(cmd),
+                    timeout.as_secs_f64()
+                ),
+            ));
+        };
+        thread::sleep(remaining.min(POLL_INTERVAL));
+    };
+    let read = |file: &mut std::fs::File| -> io::Result<Vec<u8>> {
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.take(OUTPUT_LIMIT).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    Ok(Output {
+        status,
+        stdout: read(&mut stdout)?,
+        stderr: read(&mut stderr)?,
+    })
+}
 
 #[derive(Deserialize)]
 struct Installation {
@@ -100,10 +164,11 @@ fn selected_binary(name: &str, mise: &Path) -> std::result::Result<PathBuf, Look
     let path = which(name).ok_or(LookupError::Missing)?;
     if name != "mise" && path.canonicalize().is_ok_and(|p| p == mise) {
         let resolve = || {
-            let out = Command::new(mise)
-                .args(["--dry-run", "which", name])
-                .output()
-                .ok()?;
+            let out = run_with_timeout(
+                Command::new(mise).args(["--dry-run", "which", name]),
+                MISE_TIMEOUT,
+            )
+            .ok()?;
             if !out.status.success() {
                 return None;
             }
@@ -192,9 +257,10 @@ fn inventory() -> Result<(PathBuf, Inventory)> {
     let mise = which("mise")
         .ok_or("mise is missing from PATH")?
         .canonicalize()?;
-    let output = Command::new(&mise)
-        .args(["--dry-run", "ls", "--installed", "--json", "--current"])
-        .output()?;
+    let output = run_with_timeout(
+        Command::new(&mise).args(["--dry-run", "ls", "--installed", "--json", "--current"]),
+        MISE_TIMEOUT,
+    )?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr)
             .trim()
@@ -448,4 +514,43 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        let path = dir.join("mise");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn hung_command_times_out_and_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(dir.path(), "sleep 30");
+        let started = Instant::now();
+        let err = run_with_timeout(
+            Command::new(&fake).args(["--dry-run", "ls"]),
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let message = err.to_string();
+        assert!(message.contains("mise --dry-run ls"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn completed_command_returns_output_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(dir.path(), "echo out; echo err >&2; exit 3");
+        let output = run_with_timeout(&mut Command::new(&fake), Duration::from_secs(5)).unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+    }
 }
