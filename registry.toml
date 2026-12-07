@@ -1,0 +1,434 @@
+# Shell-specific generator arguments, environments, and bundled paths.
+# Adapted under MIT from alltuner/mise-completions-sync.
+
+schema_version = 2
+
+[patterns]
+# {} is replaced with the tool name at load time
+standard = { zsh = ["{}", "completion", "zsh"], bash = ["{}", "completion", "bash"], fish = [
+	"{}",
+	"completion",
+	"fish",
+] }
+completions = { zsh = ["{}", "completions", "zsh"], bash = ["{}", "completions", "bash"], fish = [
+	"{}",
+	"completions",
+	"fish",
+] }
+gh_style = { zsh = ["{}", "completion", "-s", "zsh"], bash = [
+	"{}",
+	"completion",
+	"-s",
+	"bash",
+], fish = ["{}", "completion", "-s", "fish"] }
+generate_shell = { zsh = ["{}", "generate-shell-completion", "zsh"], bash = [
+	"{}",
+	"generate-shell-completion",
+	"bash",
+], fish = ["{}", "generate-shell-completion", "fish"] }
+gen_completions = { zsh = ["{}", "gen-completions", "--shell", "zsh"], bash = [
+	"{}",
+	"gen-completions",
+	"--shell",
+	"bash",
+], fish = ["{}", "gen-completions", "--shell", "fish"] }
+completions_flag = { zsh = ["{}", "--completions", "zsh"], bash = [
+	"{}",
+	"--completions",
+	"bash",
+], fish = ["{}", "--completions", "fish"] }
+argcomplete = { requires = "register-python-argcomplete", zsh = [
+	"register-python-argcomplete",
+	"-s",
+	"zsh",
+	"{}",
+], bash = ["register-python-argcomplete", "-s", "bash", "{}"], fish = [
+	"register-python-argcomplete",
+	"-s",
+	"fish",
+	"{}",
+] }
+# clap_complete aot generator exposed via a `--generate` ValueEnum (e.g. xh).
+# Only works when the binary name equals the tool name; tools like ripgrep (binary
+# `rg`) whose binary differs need an explicit entry instead.
+generate_complete = { zsh = ["{}", "--generate=complete-zsh"], bash = [
+	"{}",
+	"--generate=complete-bash",
+], fish = ["{}", "--generate=complete-fish"] }
+
+[tools]
+# Core tools
+mise = "standard"
+kubectl = "standard"
+helm = "standard"
+# mise calls the docker CLI docker-cli
+docker-cli = { completion_name = "docker", zsh = ["docker", "completion", "zsh"], bash = [
+	"docker",
+	"completion",
+	"bash",
+], fish = ["docker", "completion", "fish"] }
+gh = "gh_style"
+glab = "gh_style"
+
+# Kubernetes ecosystem
+clusterctl = "standard"
+cmctl = "standard"
+# mise's registry lists this as cilium-hubble, but installing the aqua backend
+# directly (aqua:cilium/hubble) strips to hubble, so both keys are listed --
+# same idea as rg/ripgrep below. The binary is named hubble either way.
+cilium-hubble = { completion_name = "hubble", zsh = ["hubble", "completion", "zsh"], bash = [
+	"hubble",
+	"completion",
+	"bash",
+], fish = ["hubble", "completion", "fish"] }
+hubble = "standard"
+k9s = "standard"
+kind = "standard"
+kubectl-ai = "standard"
+kubescape = "standard"
+minikube = "standard"
+kustomize = "standard"
+argocd = "standard"
+istioctl = "standard"
+k3d = "standard"
+ko = "standard"
+kubeseal = { zsh = ["kubeseal", "completion", "zsh"], bash = [
+	"kubeseal",
+	"completion",
+	"bash",
+], fish = ["kubeseal", "completion", "fish"] }
+linkerd = "standard"
+nova = "standard"
+skaffold = "standard"
+stern = "standard"
+talosctl = "standard"
+tilt = "standard"
+velero = "standard"
+
+# Rust ecosystem
+# mise installs rustup and cargo as part of its rust tool
+rustup = { provided_by = "rust", zsh = ["rustup", "completions", "zsh"], bash = [
+	"rustup",
+	"completions",
+	"bash",
+], fish = ["rustup", "completions", "fish"] }
+deno = "completions"
+starship = "completions"
+uv = "generate_shell"
+uvx = { provided_by = "uv", zsh = ["uvx", "--generate-shell-completion", "zsh"], bash = [
+	"uvx",
+	"--generate-shell-completion",
+	"bash",
+], fish = ["uvx", "--generate-shell-completion", "fish"] }
+ruff = "generate_shell"
+ty = "generate_shell"
+mdbook = "completions"
+atuin = "gen_completions"
+just = "completions_flag"
+watchexec = "completions_flag"
+usage = "completions_flag"
+
+# Python tools
+ipython = "argcomplete"
+patool = "argcomplete"
+pipx = "argcomplete"
+poetry = "completions"
+ratarmount = "argcomplete"
+pdm = { zsh = ["pdm", "completion", "zsh"], bash = ["pdm", "completion", "bash"], fish = [
+	"pdm",
+	"completion",
+	"fish",
+] }
+
+# Cloud CLIs
+flyctl = "standard"
+doctl = "standard"
+
+# Container tools
+cosign = "standard"
+dive = "standard"
+dockerfmt = "standard"
+grype = "standard"
+nerdctl = "standard"
+oras = "standard"
+pluto = "standard"
+podman = "standard"
+regctl = "standard"
+syft = "standard"
+trivy = "standard"
+
+# Dev tools
+ast-grep = "completions"
+chezmoi = "standard"
+crush = "standard"
+cue = "standard"
+dagger = "standard"
+doggo = "completions"
+dyff = "standard"
+ghorg = "standard"
+gitleaks = "standard"
+glow = "standard"
+golangci-lint = "standard"
+goreleaser = "standard"
+# not in mise's registry; install as aqua:grafana/grafanactl
+grafanactl = "standard"
+herdr = "standard"
+# the default github: backend fails SLSA verification, and the backend that does
+# work (asdf:asdf-community/asdf-hishtory) strips to a different short name, so
+# both keys are listed -- same idea as rg/ripgrep below.
+hishtory = "standard"
+asdf-hishtory = { completion_name = "hishtory", zsh = ["hishtory", "completion", "zsh"], bash = [
+	"hishtory",
+	"completion",
+	"bash",
+], fish = ["hishtory", "completion", "fish"] }
+hugo = "standard"
+jules = "standard"
+lazygit = "standard"
+lefthook = "standard"
+oc = "standard"
+mermaid-ascii = "standard"
+pulumi = "standard"
+rumdl = "completions"
+step = "standard"
+xh = "generate_complete"
+yq = "standard"
+
+# not in mise's registry; install as github:ramonvermeulen/whosthere
+whosthere = "standard"
+
+# Tools with explicit commands (unique patterns or partial shell support)
+
+# not in mise's registry; install as forgejo:forgejo-contrib/forgejo-cli (prebuilt,
+# Linux only) or cargo:forgejo-cli. The binary is named fj.
+forgejo-cli = { completion_name = "fj", zsh = ["fj", "completion", "zsh"], bash = [
+	"fj",
+	"completion",
+	"bash",
+], fish = ["fj", "completion", "fish"] }
+
+# bun picks the script from $SHELL, so pin it per shell
+bun = { zsh = { argv = ["bun", "completions"], env = { SHELL = "zsh" } }, bash = { argv = [
+	"bun",
+	"completions",
+], env = { SHELL = "bash" } }, fish = { argv = ["bun", "completions"], env = { SHELL = "fish" } } }
+# OpenCode v2 selects the shell through --completions.
+opencode = { zsh = ["opencode", "--completions", "zsh"], bash = [
+	"opencode",
+	"--completions",
+	"bash",
+], fish = ["opencode", "--completions", "fish"] }
+
+# mise installs this tool as flux2, but the binary it provides is named flux.
+flux2 = { completion_name = "flux", zsh = ["flux", "completion", "zsh"], bash = [
+	"flux",
+	"completion",
+	"bash",
+], fish = ["flux", "completion", "fish"] }
+
+pnpm = { zsh = ["pnpm", "completion", "zsh"], bash = ["pnpm", "completion", "bash"], fish = [
+	"pnpm",
+	"completion",
+	"fish",
+], aliases = ["pn"] }
+
+# Partial shell support (zsh + bash)
+# npm's script is meant to be sourced and has no #compdef line, so zsh never loads it from fpath
+npm = { provided_by = "node", bash = ["npm", "completion"] }
+sops = { zsh = ["sops", "completion", "zsh"], bash = ["sops", "completion", "bash"] }
+# oci is click-based: completions come from an env var, not a subcommand.
+oci = { zsh = { argv = ["oci"], env = { _OCI_COMPLETE = "zsh_source" } }, bash = { argv = [
+	"oci",
+], env = { _OCI_COMPLETE = "bash_source" } }, fish = { argv = [
+	"oci",
+], env = { _OCI_COMPLETE = "fish_source" } } }
+
+# saml2aws is kingpin-based: completion comes from flags, and it has no fish support
+saml2aws = { zsh = ["saml2aws", "--completion-script-zsh"], bash = [
+	"saml2aws",
+	"--completion-script-bash",
+] }
+
+# Cargo uses rustup, which has no fish completions for it
+cargo = { provided_by = "rust", zsh = ["rustup", "completions", "zsh", "cargo"], bash = [
+	"rustup",
+	"completions",
+	"bash",
+	"cargo",
+] }
+
+# fnox, hk and pitchfork render their completions with the `usage` CLI, which is not
+# on PATH inside `mise x <tool>` on its own.
+fnox = { requires = "usage", zsh = ["fnox", "completion", "zsh"], bash = [
+	"fnox",
+	"completion",
+	"bash",
+], fish = ["fnox", "completion", "fish"] }
+hk = { requires = "usage", zsh = ["hk", "completion", "zsh"], bash = [
+	"hk",
+	"completion",
+	"bash",
+], fish = ["hk", "completion", "fish"] }
+pitchfork = { requires = "usage", zsh = ["pitchfork", "completion", "zsh"], bash = [
+	"pitchfork",
+	"completion",
+	"bash",
+], fish = ["pitchfork", "completion", "fish"] }
+
+prek = { zsh = ["prek", "util", "generate-shell-completion", "zsh"], bash = [
+	"prek",
+	"util",
+	"generate-shell-completion",
+	"bash",
+], fish = ["prek", "util", "generate-shell-completion", "fish"] }
+
+# Tools that ship completion files in their release archives. Prefer the exact
+# path where the archive layout is stable and keep a filename fallback for other layouts.
+hyperfine = { zsh = { filename = "_hyperfine" }, bash = { filename = "hyperfine.bash" }, fish = { filename = "hyperfine.fish" } }
+killport = { zsh = { filename = "_killport" }, bash = { filename = "killport.bash" }, fish = { filename = "killport.fish" } }
+# tlrc installs `tldr`; only its release archive (aqua) ships these files, a
+# cargo:tlrc build has none
+tlrc = { completion_name = "tldr", zsh = { path = "completions/_tldr", filename = "_tldr" }, bash = { path = "completions/tldr.bash", filename = "tldr.bash" }, fish = { path = "completions/tldr.fish", filename = "tldr.fish" } }
+yazi = { zsh = { filename = "_yazi" }, bash = { filename = "yazi.bash" }, fish = { filename = "yazi.fish" } }
+ya = { provided_by = "yazi", zsh = { filename = "_ya" }, bash = { filename = "ya.bash" }, fish = { filename = "ya.fish" } }
+zoxide = { zsh = { path = "completions/_zoxide", filename = "_zoxide" }, bash = { path = "completions/zoxide.bash", filename = "zoxide.bash" }, fish = { path = "completions/zoxide.fish", filename = "zoxide.fish" } }
+zshellcheck = { zsh = { filename = "_zshellcheck" }, bash = { filename = "zshellcheck-completion.bash" } }
+
+# Unique command patterns
+task = { zsh = ["task", "--completion", "zsh"], bash = ["task", "--completion", "bash"], fish = [
+	"task",
+	"--completion",
+	"fish",
+] }
+bat = { zsh = ["bat", "--completion", "zsh"], bash = ["bat", "--completion", "bash"], fish = [
+	"bat",
+	"--completion",
+	"fish",
+] }
+fd = { zsh = ["fd", "--gen-completions", "zsh"], bash = [
+	"fd",
+	"--gen-completions",
+	"bash",
+], fish = ["fd", "--gen-completions", "fish"] }
+delta = { zsh = ["delta", "--generate-completion", "zsh"], bash = [
+	"delta",
+	"--generate-completion",
+	"bash",
+], fish = ["delta", "--generate-completion", "fish"] }
+zellij = { zsh = ["zellij", "setup", "--generate-completion", "zsh"], bash = [
+	"zellij",
+	"setup",
+	"--generate-completion",
+	"bash",
+], fish = ["zellij", "setup", "--generate-completion", "fish"] }
+# scw's zsh script runs compinit and has no #compdef line, so zsh never loads it from fpath
+scaleway-cli = { completion_name = "scw", bash = [
+	"scw",
+	"autocomplete",
+	"script",
+	"shell=bash",
+], fish = ["scw", "autocomplete", "script", "shell=fish"] }
+
+# rg has unique --generate complete-{shell} pattern
+rg = { zsh = ["rg", "--generate", "complete-zsh"], bash = [
+	"rg",
+	"--generate",
+	"complete-bash",
+], fish = ["rg", "--generate", "complete-fish"] }
+ripgrep = { completion_name = "rg", zsh = ["rg", "--generate", "complete-zsh"], bash = [
+	"rg",
+	"--generate",
+	"complete-bash",
+], fish = ["rg", "--generate", "complete-fish"] }
+
+# tree-sitter has unique complete --shell {shell} pattern
+tree-sitter = { zsh = ["tree-sitter", "complete", "--shell", "zsh"], bash = [
+	"tree-sitter",
+	"complete",
+	"--shell",
+	"bash",
+], fish = ["tree-sitter", "complete", "--shell", "fish"] }
+
+# restic writes completions via `generate --{shell}-completion`; `-` sends them to stdout
+restic = { zsh = ["restic", "generate", "--zsh-completion", "-"], bash = [
+	"restic",
+	"generate",
+	"--bash-completion",
+	"-",
+], fish = ["restic", "generate", "--fish-completion", "-"] }
+# rclone requires - to output to stdout
+rclone = { zsh = ["rclone", "completion", "zsh", "-"], bash = [
+	"rclone",
+	"completion",
+	"bash",
+	"-",
+], fish = ["rclone", "completion", "fish", "-"] }
+
+# openspec requires completion generate <shell>
+# not in mise's registry; install as npm:@fission-ai/openspec
+# (bare npm:openspec is an unrelated placeholder package)
+openspec = { zsh = ["openspec", "completion", "generate", "zsh"], bash = [
+	"openspec",
+	"completion",
+	"generate",
+	"bash",
+], fish = ["openspec", "completion", "generate", "fish"] }
+
+# Cloudflare's cf requires complete <shell>
+# install as npm:cf; mise's bare cf is the Cloud Foundry CLI, which has no
+# complete command, so sync reports an error for it instead of writing a file
+cf = { zsh = ["cf", "complete", "zsh"], bash = ["cf", "complete", "bash"], fish = [
+	"cf",
+	"complete",
+	"fish",
+] }
+
+# jj dynamic completions come from an env var, not a subcommand
+jj = { zsh = { argv = ["jj"], env = { COMPLETE = "zsh" } }, bash = { argv = [
+	"jj",
+], env = { COMPLETE = "bash" } }, fish = { argv = ["jj"], env = { COMPLETE = "fish" } } }
+
+# fx requires --comp <shell>
+fx = { zsh = ["fx", "--comp", "zsh"], bash = ["fx", "--comp", "bash"], fish = [
+	"fx",
+	"--comp",
+	"fish",
+] }
+
+# pkl requires shell-completion <shell>; its zsh script runs compinit and
+# registers through bashcompinit, so zsh never loads it from fpath
+pkl = { bash = ["pkl", "shell-completion", "bash"], fish = ["pkl", "shell-completion", "fish"] }
+
+television = { completion_name = "tv", zsh = ["tv", "completions", "zsh"], bash = [
+	"tv",
+	"completions",
+	"bash",
+], fish = ["tv", "completions", "fish"] }
+
+# trash-cli requires --print-completion, and prints completions only when
+# installed with its completion extra: pipx:trash-cli[extras=completion]
+trash = { provided_by = "trash-cli", zsh = ["trash", "--print-completion", "zsh"], bash = [
+	"trash",
+	"--print-completion",
+	"bash",
+] }
+trash-empty = { provided_by = "trash-cli", zsh = [
+	"trash-empty",
+	"--print-completion",
+	"zsh",
+], bash = ["trash-empty", "--print-completion", "bash"] }
+trash-list = { provided_by = "trash-cli", zsh = [
+	"trash-list",
+	"--print-completion",
+	"zsh",
+], bash = ["trash-list", "--print-completion", "bash"] }
+trash-restore = { provided_by = "trash-cli", zsh = [
+	"trash-restore",
+	"--print-completion",
+	"zsh",
+], bash = ["trash-restore", "--print-completion", "bash"] }
+trash-put = { provided_by = "trash-cli", zsh = ["trash-put", "--print-completion", "zsh"], bash = [
+	"trash-put",
+	"--print-completion",
+	"bash",
+] }

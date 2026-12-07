@@ -1,0 +1,185 @@
+[hooks]
+enter = "mise i -q;"
+
+[settings.skills]
+auto_sync = true
+prune = true
+
+[tools]
+rust = "latest"
+
+[skills]
+
+[skills.coding-guidelines]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.core-actionbook]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.core-agent-browser]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.core-dynamic-skills]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.core-fix-skill-docs]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-cli]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-cloud-native]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-embedded]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-fintech]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-iot]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-ml]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.domain-web]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m01-ownership]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m02-resource]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m03-mutability]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m04-zero-cost]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m05-type-driven]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m06-error-handling]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m07-concurrency]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m09-domain]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m10-performance]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m11-ecosystem]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m12-lifecycle]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m13-domain-error]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m14-mental-model]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.m15-anti-pattern]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.meta-cognition-parallel]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-call-graph]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-code-navigator]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-daily]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-deps-visualizer]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-learner]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-refactor-helper]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-router]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-skill-creator]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-symbol-analyzer]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-trait-explorer]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.unsafe-checker]
+source = "github:actionbook/rust-skills"
+ref = "main"
+
+[skills.rust-best-practices]
+source = "github:apollographql/skills"
+
+[skills.rust-port]
+source = "github:morganlinton/BeautifulRust"
+ref = "main"
+
+[skills.rust-review]
+source = "github:morganlinton/BeautifulRust"
+ref = "main"
+
+[skills.rust-patterns]
+source = "github:affaan-m/ECC"
+
+[skills.rust-testing]
+source = "github:affaan-m/ECC"
+
+# [skills.rust-skills]
+# source = "github:leonardomso/rust-skills"
+# ref = "master"
+# path = "."
