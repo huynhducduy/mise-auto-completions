@@ -1,7 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{env, path::PathBuf, process::ExitCode};
+use std::{env, io, io::Write, path::PathBuf, process::ExitCode};
 
 mod attempt;
 mod path_state;
@@ -138,51 +138,58 @@ impl std::fmt::Display for Shell {
 }
 
 fn run(action: Action) -> std::result::Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    let out = &mut out;
     match action {
         Action::Activate { shell } => {
             let binary = env::current_exe()?;
             let quoted = shell.quote(binary.to_str().ok_or("non UTF-8 executable path")?);
             match shell {
-                Shell::Fish => println!(
+                Shell::Fish => writeln!(
+                    out,
                     "set -g __mac_bin {quoted}\n{}",
                     include_str!("../shells/activate.fish")
-                ),
-                Shell::Zsh => println!(
+                )?,
+                Shell::Zsh => writeln!(
+                    out,
                     "typeset -g __mac_bin={quoted}\n{}",
                     include_str!("../shells/activate.zsh")
-                ),
-                Shell::Bash => println!(
+                )?,
+                Shell::Bash => writeln!(
+                    out,
                     "__mac_bin={quoted}\n{}",
                     include_str!("../shells/activate.bash")
-                ),
+                )?,
             }
         }
-        Action::PathState => println!(
+        Action::PathState => writeln!(
+            out,
             "{:016x} {:016x}",
             path_state::fingerprint(),
             path_state::registry_fingerprint()
-        ),
-        Action::Plan { shell, explain } => resolve::plan(shell, explain)?,
+        )?,
+        Action::Plan { shell, explain } => resolve::plan(out, shell, explain)?,
         Action::Diagnose(args) => match args.target()? {
-            DiagnoseTarget::Attempt(id) => attempt::diagnose(&id)?,
+            DiagnoseTarget::Attempt(id) => attempt::diagnose(out, &id)?,
             DiagnoseTarget::Completion { shell, name } => {
                 let (tool, selection) = resolve::completion(shell, &name)?;
-                println!(
+                writeln!(
+                    out,
                     "Completion for {name} ({tool}@{}, {shell})",
                     selection.version
-                );
-                script::diagnose(&selection)?;
+                )?;
+                script::diagnose(out, &selection)?;
             }
         },
         Action::Retry { shell, name } => {
             let (_, selection) = resolve::completion(shell, &name)?;
-            println!("{}", script::retry(&selection)?.display());
+            writeln!(out, "{}", script::retry(&selection)?.display())?;
         }
         Action::Registry {
             command: RegistryAction::Check,
         } => match registry::load()?.custom_path {
-            Some(path) => println!("Registry valid ({})", path.display()),
-            None => println!("Registry valid (built-in)"),
+            Some(path) => writeln!(out, "Registry valid ({})", path.display())?,
+            None => writeln!(out, "Registry valid (built-in)")?,
         },
         Action::Script {
             name,
@@ -206,14 +213,17 @@ fn run(action: Action) -> std::result::Result<(), Failure> {
                     } else {
                         "failed"
                     };
-                    match attempt::record(&name, &visible, selection, error.to_string()) {
-                        Ok(id) => println!(
+                    // A failed notice write must not hide the generation error.
+                    let _ = match attempt::record(&name, &visible, selection, error.to_string()) {
+                        Ok(id) => writeln!(
+                            out,
                             "notice {key:x}\n{name} completion {outcome}. See mise-auto-completions diagnose --attempt {id}"
                         ),
-                        Err(_) => println!(
+                        Err(_) => writeln!(
+                            out,
                             "notice {key:x}\n{name} completion {outcome} (details could not be saved)."
                         ),
-                    }
+                    };
                     return Err(error.into());
                 }
             };
@@ -222,9 +232,9 @@ fn run(action: Action) -> std::result::Result<(), Failure> {
             } else {
                 visible.parent().filter(|p| !p.as_os_str().is_empty())
             };
-            println!("{}", path.to_str().ok_or("non UTF-8 completion path")?);
+            writeln!(out, "{}", path.to_str().ok_or("non UTF-8 completion path")?)?;
             if let Some(dir) = runtime_dir {
-                println!("{}", dir.to_str().ok_or("non UTF-8 runtime path")?);
+                writeln!(out, "{}", dir.to_str().ok_or("non UTF-8 runtime path")?)?;
             }
         }
     }
@@ -237,6 +247,13 @@ fn main() -> ExitCode {
     match run(action) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Silent) => ExitCode::FAILURE,
+        // The reader of our output went away (for example `| head`).
+        Err(Failure::Error(e))
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(Failure::Error(e)) => {
             eprintln!("mise-auto-completions: {e}");
             if is_plan && e.is::<registry::CustomRegistryError>() {

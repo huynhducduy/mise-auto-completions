@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{btree_map::Entry, BTreeMap},
     env, fmt,
-    io::{self, Read, Seek},
+    io::{self, Read, Seek, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -244,10 +244,17 @@ fn generator_path(
         .filter(|p| belongs(p, root))
 }
 
-fn skip(explain: bool, name: &str, tool: &str, reason: &SkipReason<'_>) {
+fn skip(
+    out: &mut impl Write,
+    explain: bool,
+    name: &str,
+    tool: &str,
+    reason: &SkipReason<'_>,
+) -> io::Result<()> {
     if explain {
-        println!("skip {name} ({tool}): {reason}");
+        writeln!(out, "skip {name} ({tool}): {reason}")?;
     }
+    Ok(())
 }
 
 fn installed_and_active(install: &Installation) -> bool {
@@ -398,11 +405,12 @@ fn select_source<'a>(
 }
 
 fn insert_offer<'a>(
+    out: &mut impl Write,
     offers: &mut BTreeMap<&'a str, Offer<'a>>,
     explain: bool,
     name: &'a str,
     next: Offer<'a>,
-) {
+) -> io::Result<()> {
     match offers.entry(name) {
         Entry::Vacant(offer) => {
             offer.insert(next);
@@ -410,23 +418,37 @@ fn insert_offer<'a>(
         Entry::Occupied(mut offer) => {
             if next.rank < offer.get().rank {
                 let loser = offer.get().tool;
-                skip(explain, name, loser, &SkipReason::Superseded(next.tool));
+                skip(
+                    out,
+                    explain,
+                    name,
+                    loser,
+                    &SkipReason::Superseded(next.tool),
+                )?;
                 offer.insert(next);
             } else {
                 let winner = offer.get().tool;
-                skip(explain, name, next.tool, &SkipReason::Superseded(winner));
+                skip(
+                    out,
+                    explain,
+                    name,
+                    next.tool,
+                    &SkipReason::Superseded(winner),
+                )?;
             }
         }
     }
+    Ok(())
 }
 
 fn offers<'a>(
+    out: &mut impl Write,
     shell: Shell,
     explain: bool,
     mise: &Path,
     inventory: &Inventory,
     registry: &'a registry::Registry,
-) -> BTreeMap<&'a str, Offer<'a>> {
+) -> io::Result<BTreeMap<&'a str, Offer<'a>>> {
     let mut offers = BTreeMap::new();
     for (tool, entry) in &registry.entries {
         let active = active_installs(tool, entry, inventory, registry);
@@ -437,7 +459,7 @@ fn offers<'a>(
         let names = || std::iter::once(canonical).chain(&entry.aliases);
         let Some(recipe) = entry.recipe(shell, tool) else {
             for name in names() {
-                skip(explain, name, tool, &SkipReason::NoRecipe(shell));
+                skip(out, explain, name, tool, &SkipReason::NoRecipe(shell))?;
             }
             continue;
         };
@@ -447,7 +469,7 @@ fn offers<'a>(
                 Err(err) => {
                     let reason = SkipReason::HelperUnavailable { required, err };
                     for name in names() {
-                        skip(explain, name, tool, &reason);
+                        skip(out, explain, name, tool, &reason)?;
                     }
                     continue;
                 }
@@ -458,19 +480,25 @@ fn offers<'a>(
             let binary = match selected_binary(name, mise) {
                 Ok(path) => path,
                 Err(err) => {
-                    skip(explain, name, tool, &SkipReason::Lookup(err));
+                    skip(out, explain, name, tool, &SkipReason::Lookup(err))?;
                     continue;
                 }
             };
             let Some(install) = active.iter().find(|i| belongs(&binary, &i.install_path)) else {
-                skip(explain, name, tool, &SkipReason::OutsideInstall(&binary));
+                skip(
+                    out,
+                    explain,
+                    name,
+                    tool,
+                    &SkipReason::OutsideInstall(&binary),
+                )?;
                 continue;
             };
             let (source, generator) =
                 match select_source(&recipe, &binary, install, helper.as_deref(), mise) {
                     Ok(selected) => selected,
                     Err(reason) => {
-                        skip(explain, name, tool, &reason);
+                        skip(out, explain, name, tool, &reason)?;
                         continue;
                     }
                 };
@@ -489,16 +517,16 @@ fn offers<'a>(
                 tool,
                 selection,
             };
-            insert_offer(&mut offers, explain, name, next);
+            insert_offer(out, &mut offers, explain, name, next)?;
         }
     }
-    offers
+    Ok(offers)
 }
 
 pub fn completion(shell: Shell, name: &str) -> Result<(String, Selection)> {
     let (mise, inventory) = inventory()?;
     let registry = registry::load()?;
-    let offer = offers(shell, false, &mise, &inventory, &registry)
+    let offer = offers(&mut io::sink(), shell, false, &mise, &inventory, &registry)?
         .remove(name)
         .ok_or_else(|| {
             format!("no {shell} recipe selected for {name}; run plan --explain {shell}")
@@ -536,16 +564,16 @@ fn render_offer(
     }
 }
 
-pub fn plan(shell: Shell, explain: bool) -> Result<()> {
+pub fn plan(out: &mut impl Write, shell: Shell, explain: bool) -> Result<()> {
     let registry = registry::load()?;
     let (mise, inventory) = inventory()?;
     if explain {
         match &registry.custom_path {
-            Some(path) => println!("registry: built-in + {}", path.display()),
-            None => println!("registry: built-in"),
+            Some(path) => writeln!(out, "registry: built-in + {}", path.display())?,
+            None => writeln!(out, "registry: built-in")?,
         }
     }
-    let offers = offers(shell, explain, &mise, &inventory, &registry);
+    let offers = offers(out, shell, explain, &mise, &inventory, &registry)?;
     if explain {
         for (id, versions) in &inventory {
             if !versions.iter().any(installed_and_active) {
@@ -555,7 +583,7 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
                 || (!registry.entries.contains_key(id)
                     && registry.disabled.contains(short_name(id)))
             {
-                println!("skip {id}: disabled by custom registry");
+                writeln!(out, "skip {id}: disabled by custom registry")?;
             } else if !registry.entries.iter().any(|(tool, entry)| {
                 tool_names_match(id, tool)
                     || entry
@@ -563,7 +591,7 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
                         .as_ref()
                         .is_some_and(|p| tool_names_match(id, p))
             }) {
-                println!("skip {id}: no registry entry");
+                writeln!(out, "skip {id}: no registry entry")?;
             }
         }
     }
@@ -582,8 +610,8 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
             String::new()
         };
         match render_offer(shell, explain, name, tool, &selection, &origin) {
-            Ok(line) => println!("{line}"),
-            Err(_) => skip(explain, name, tool, &SkipReason::NonUtf8Path),
+            Ok(line) => writeln!(out, "{line}")?,
+            Err(_) => skip(out, explain, name, tool, &SkipReason::NonUtf8Path)?,
         }
     }
     Ok(())

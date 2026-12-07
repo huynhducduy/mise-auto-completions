@@ -61,7 +61,7 @@ pub fn record(name: &str, visible: &Path, selection: Selection, error: String) -
     Ok(id.to_owned())
 }
 
-pub fn diagnose(id: &str) -> Result<()> {
+pub fn diagnose(out: &mut impl Write, id: &str) -> Result<()> {
     if id.len() != ID_LEN
         || !id
             .bytes()
@@ -79,19 +79,20 @@ pub fn diagnose(id: &str) -> Result<()> {
     };
     let failure: Failure = serde_json::from_slice(&contents)?;
     let s = &failure.selection;
-    println!(
+    writeln!(
+        out,
         "Completion for {} ({}@{}, {})",
         failure.name, s.canonical, s.version, s.shell
-    );
+    )?;
     if let Some(directory) = failure.directory {
-        println!("Directory: \"{directory}\"");
+        writeln!(out, "Directory: \"{directory}\"")?;
     }
-    println!("Executable: \"{}\"", failure.visible);
-    println!("Installation: \"{}\"", s.root.display());
-    script::describe_recipe(s);
+    writeln!(out, "Executable: \"{}\"", failure.visible)?;
+    writeln!(out, "Installation: \"{}\"", s.root.display())?;
+    script::describe_recipe(out, s)?;
     if let Some(helper) = &s.helper {
-        println!("Helper: \"{}\"", helper.display());
+        writeln!(out, "Helper: \"{}\"", helper.display())?;
     }
-    println!("Failure: {}", failure.error);
+    writeln!(out, "Failure: {}", failure.error)?;
     Ok(())
 }

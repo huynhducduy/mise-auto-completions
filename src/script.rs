@@ -425,35 +425,37 @@ fn materialize_with_cooldown(
     Ok(path)
 }
 
-pub fn describe_recipe(s: &Selection) {
+pub fn describe_recipe(out: &mut impl Write, s: &Selection) -> io::Result<()> {
     if let Some(generator) = &s.generator {
-        println!(
+        writeln!(
+            out,
             "Generator: \"{}\" {:?}",
             s.source.display(),
             generator.args()
-        );
+        )?;
         if !generator.env.is_empty() {
-            println!("Recipe environment: {:?}", generator.env);
+            writeln!(out, "Recipe environment: {:?}", generator.env)?;
         }
     } else {
-        println!("Bundled script: {}", s.source.display());
+        writeln!(out, "Bundled script: {}", s.source.display())?;
     }
+    Ok(())
 }
 
-pub fn diagnose(s: &Selection) -> Result<()> {
-    describe_recipe(s);
+pub fn diagnose(out: &mut impl Write, s: &Selection) -> Result<()> {
+    describe_recipe(out, s)?;
     let (path, _) = cache_entry(s)?;
     if path.is_file() {
-        println!("Status: cached");
+        writeln!(out, "Status: cached")?;
     } else {
         match fs::read_to_string(path.with_file_name("last-error")) {
             Ok(error) => {
                 let message = serde_json::from_str::<CachedFailure>(&error)
                     .map_or(error, |failure| failure.message);
-                println!("Last failure: {message}");
+                writeln!(out, "Last failure: {message}")?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                println!("Status: no recorded attempt");
+                writeln!(out, "Status: no recorded attempt")?;
             }
             Err(error) => return Err(error.into()),
         }
