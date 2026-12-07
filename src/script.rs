@@ -158,7 +158,7 @@ fn generate(
     // terminal sends SIGINT to the helper's foreground group, not the generator.
     let interrupt = Interrupt::register()?;
     let child = Command::new(binary)
-        .args(generator.argv.iter().skip(1))
+        .args(generator.args())
         .envs(&generator.env)
         .env("PATH", env::join_paths(dirs)?)
         .stdin(Stdio::null())
@@ -345,7 +345,7 @@ fn materialize_with_cooldown(
 
 pub fn describe_recipe(s: &Selection) {
     if let Some(generator) = &s.generator {
-        println!("Generator: {:?} {:?}", s.source, &generator.argv[1..]);
+        println!("Generator: {:?} {:?}", s.source, generator.args());
         if !generator.env.is_empty() {
             println!("Recipe environment: {:?}", generator.env);
         }

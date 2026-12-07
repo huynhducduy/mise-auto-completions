@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{env, path::PathBuf, process::ExitCode};
@@ -53,14 +53,7 @@ enum Action {
         explain: bool,
     },
     /// Show a completion recipe and its last failure, or inspect a recorded attempt.
-    Diagnose {
-        #[arg(required_unless_present = "attempt")]
-        shell: Option<Shell>,
-        #[arg(required_unless_present = "attempt")]
-        name: Option<String>,
-        #[arg(long, value_name = "ID", conflicts_with_all = ["shell", "name"])]
-        attempt: Option<String>,
-    },
+    Diagnose(DiagnoseArgs),
     /// Retry generating the selected completion immediately.
     Retry { shell: Shell, name: String },
     /// Inspect the completion registry.
@@ -75,6 +68,39 @@ enum Action {
         visible: PathBuf,
         selection: String,
     },
+}
+
+#[derive(Args)]
+struct DiagnoseArgs {
+    #[arg(required_unless_present = "attempt")]
+    shell: Option<Shell>,
+    #[arg(required_unless_present = "attempt")]
+    name: Option<String>,
+    #[arg(long, value_name = "ID", conflicts_with_all = ["shell", "name"])]
+    attempt: Option<String>,
+}
+
+enum DiagnoseTarget {
+    Attempt(String),
+    Completion { shell: Shell, name: String },
+}
+
+impl DiagnoseArgs {
+    fn target(self) -> Result<DiagnoseTarget> {
+        match self {
+            Self {
+                attempt: Some(id),
+                shell: None,
+                name: None,
+            } => Ok(DiagnoseTarget::Attempt(id)),
+            Self {
+                attempt: None,
+                shell: Some(shell),
+                name: Some(name),
+            } => Ok(DiagnoseTarget::Completion { shell, name }),
+            _ => Err("diagnose needs --attempt ID or a shell and command name".into()),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -103,11 +129,11 @@ impl Shell {
 
 impl std::fmt::Display for Shell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            self.to_possible_value()
-                .expect("shell values are named")
-                .get_name(),
-        )
+        f.write_str(match self {
+            Self::Bash => "bash",
+            Self::Fish => "fish",
+            Self::Zsh => "zsh",
+        })
     }
 }
 
@@ -137,22 +163,17 @@ fn run(action: Action) -> std::result::Result<(), Failure> {
             path_state::registry_fingerprint()
         ),
         Action::Plan { shell, explain } => resolve::plan(shell, explain)?,
-        Action::Diagnose {
-            attempt: Some(id), ..
-        } => attempt::diagnose(&id)?,
-        Action::Diagnose {
-            shell: Some(shell),
-            name: Some(name),
-            ..
-        } => {
-            let (tool, selection) = resolve::completion(shell, &name)?;
-            println!(
-                "Completion for {name} ({tool}@{}, {shell})",
-                selection.version
-            );
-            script::diagnose(&selection)?;
-        }
-        Action::Diagnose { .. } => unreachable!("clap requires an attempt or a shell and command"),
+        Action::Diagnose(args) => match args.target()? {
+            DiagnoseTarget::Attempt(id) => attempt::diagnose(&id)?,
+            DiagnoseTarget::Completion { shell, name } => {
+                let (tool, selection) = resolve::completion(shell, &name)?;
+                println!(
+                    "Completion for {name} ({tool}@{}, {shell})",
+                    selection.version
+                );
+                script::diagnose(&selection)?;
+            }
+        },
         Action::Retry { shell, name } => {
             let (_, selection) = resolve::completion(shell, &name)?;
             println!("{}", script::retry(&selection)?.display());
