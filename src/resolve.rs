@@ -386,6 +386,36 @@ pub fn completion(shell: Shell, name: &str) -> Result<(String, Selection)> {
     Ok((offer.tool.to_owned(), offer.selection))
 }
 
+fn render_offer(
+    shell: Shell,
+    explain: bool,
+    name: &str,
+    tool: &str,
+    selection: &Selection,
+    origin: &str,
+) -> serde_json::Result<String> {
+    let json = serde_json::to_string(selection)?;
+    if explain {
+        let kind = if selection.generator.is_some() {
+            "generator"
+        } else {
+            "bundled completion"
+        };
+        Ok(format!(
+            "use {name} ({tool}@{}): {kind} {}{origin}",
+            selection.version,
+            selection.source.display()
+        ))
+    } else {
+        Ok(format!(
+            "__mac_offer {} {} {}",
+            shell.quote(name),
+            shell.quote(&selection.canonical),
+            shell.quote(&json)
+        ))
+    }
+}
+
 pub fn plan(shell: Shell, explain: bool) -> Result<()> {
     let registry = registry::load()?;
     let (mise, inventory) = inventory()?;
@@ -424,28 +454,46 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
         },
     ) in offers
     {
-        if explain {
-            let kind = if selection.generator.is_some() {
-                "generator"
-            } else {
-                "bundled completion"
-            };
-            let origin = registry
+        let origin = if explain {
+            registry
                 .describe_origin(tool)
-                .map_or_else(String::new, |origin| format!(" [{origin}]"));
-            println!(
-                "use {name} ({tool}@{}): {kind} {}{origin}",
-                selection.version,
-                selection.source.display()
-            );
+                .map_or_else(String::new, |origin| format!(" [{origin}]"))
         } else {
-            println!(
-                "__mac_offer {} {} {}",
-                shell.quote(name),
-                shell.quote(&selection.canonical),
-                shell.quote(&serde_json::to_string(&selection)?)
-            );
+            String::new()
+        };
+        match render_offer(shell, explain, name, tool, &selection, &origin) {
+            Ok(line) => println!("{line}"),
+            Err(_) => skip(explain, name, tool, format_args!("path is not valid UTF-8")),
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    fn selection(root: PathBuf) -> Selection {
+        Selection {
+            shell: Shell::Bash,
+            canonical: "tool".into(),
+            source: root.join("tool.bash"),
+            root,
+            version: "1.0.0".into(),
+            generator: None,
+            helper: None,
+        }
+    }
+
+    #[test]
+    fn non_utf8_path_skips_only_that_offer() {
+        let bad = selection(PathBuf::from(OsStr::from_bytes(b"/opt/\xff/tool")));
+        let good = selection(PathBuf::from("/opt/tool"));
+        for explain in [false, true] {
+            assert!(render_offer(Shell::Bash, explain, "bad", "bad", &bad, "").is_err());
+            let line = render_offer(Shell::Bash, explain, "good", "good", &good, "").unwrap();
+            assert!(line.starts_with(if explain { "use good" } else { "__mac_offer" }));
+        }
+    }
 }
