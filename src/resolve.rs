@@ -22,12 +22,26 @@ type Inventory = BTreeMap<String, Vec<Installation>>;
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     pub shell: Shell,
+    #[serde(deserialize_with = "command_name")]
     pub canonical: String,
     pub root: PathBuf,
     pub version: String,
     pub source: PathBuf,
     pub generator: Option<registry::Generator>,
     pub helper: Option<PathBuf>,
+}
+
+fn command_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    if registry::valid_command_name(&name) {
+        Ok(name)
+    } else {
+        Err(serde::de::Error::custom(format_args!(
+            "invalid completion command name {name:?}"
+        )))
+    }
 }
 
 fn short_name(id: &str) -> &str {
@@ -308,7 +322,8 @@ fn offers<'a>(
                     (source, None)
                 }
                 registry::Recipe::Generate(generator) => {
-                    let program = &generator.argv[0];
+                    // Registry validation guarantees a program; an empty one is skipped.
+                    let program = generator.program().unwrap_or_default();
                     let Some(source) = generator_path(
                         program,
                         &binary,
@@ -448,4 +463,45 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn selection(canonical: &str, argv: serde_json::Value) -> String {
+        json!({
+            "shell": "zsh",
+            "canonical": canonical,
+            "root": "/root",
+            "version": "1",
+            "source": "/root/tool",
+            "generator": {"argv": argv, "env": {}},
+            "helper": null,
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn selection_rejects_empty_argv() {
+        let parsed: Selection =
+            serde_json::from_str(&selection("tool", json!(["tool", "completion"]))).unwrap();
+        assert_eq!(parsed.generator.unwrap().program(), Some("tool"));
+
+        let error = serde_json::from_str::<Selection>(&selection("tool", json!([])))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("first argv element"), "{error}");
+    }
+
+    #[test]
+    fn selection_rejects_unsafe_canonical_names() {
+        for name in ["", "-tool", ".", "..", "../tool", "a/b", "a b"] {
+            let error = serde_json::from_str::<Selection>(&selection(name, json!(["tool"])))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("invalid completion command name"), "{error}");
+        }
+    }
 }

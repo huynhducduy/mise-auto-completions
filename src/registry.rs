@@ -9,11 +9,61 @@ use std::{
 const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "GeneratorForm")]
 pub struct Generator {
     pub argv: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+}
+
+/// Wire form of a generator. Registry recipes convert it without a check so
+/// that `Recipe::validate` can report an empty argv with the entry's context.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GeneratorForm {
+    argv: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+impl GeneratorForm {
+    fn unchecked(self) -> Generator {
+        Generator {
+            argv: self.argv,
+            env: self.env,
+        }
+    }
+}
+
+impl TryFrom<GeneratorForm> for Generator {
+    type Error = &'static str;
+
+    fn try_from(form: GeneratorForm) -> std::result::Result<Self, Self::Error> {
+        if form.argv.is_empty() {
+            return Err("a generator needs an executable as the first argv element");
+        }
+        Ok(form.unchecked())
+    }
+}
+
+impl Generator {
+    pub fn program(&self) -> Option<&str> {
+        self.argv.split_first().map(|(program, _)| program.as_str())
+    }
+
+    pub fn args(&self) -> &[String] {
+        self.argv.split_first().map_or(&[], |(_, args)| args)
+    }
+}
+
+/// Completion command names become shell bindings and cache file names.
+pub fn valid_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !matches!(name, "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.+@".contains(&b))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -34,7 +84,7 @@ pub enum Recipe {
 #[serde(untagged)]
 enum RecipeForm {
     Argv(Vec<String>),
-    Generate(Generator),
+    Generate(GeneratorForm),
     Bundled(Bundled),
 }
 
@@ -45,7 +95,7 @@ impl From<RecipeForm> for Recipe {
                 argv,
                 env: BTreeMap::new(),
             }),
-            RecipeForm::Generate(generator) => Self::Generate(generator),
+            RecipeForm::Generate(generator) => Self::Generate(generator.unchecked()),
             RecipeForm::Bundled(bundled) => Self::Bundled(bundled),
         }
     }
@@ -138,13 +188,7 @@ impl Entry {
         for name in std::iter::once(canonical).chain(self.aliases.iter().map(String::as_str)) {
             // Shell loaders use these names in completion bindings, and the
             // canonical name also becomes part of the cache file's name.
-            if name.is_empty()
-                || name.starts_with('-')
-                || matches!(name, "." | "..")
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-.+@".contains(&b))
-            {
+            if !valid_command_name(name) {
                 return Err(format!("invalid completion command name {name:?}").into());
             }
         }
@@ -360,5 +404,39 @@ mod tests {
         };
         assert_eq!(tlrc.path.unwrap(), Path::new("completions/_tldr"));
         assert_eq!(tlrc.filename.as_deref(), Some("_tldr"));
+    }
+
+    #[test]
+    fn generator_wire_format_requires_a_program() {
+        let generator: Generator =
+            serde_json::from_str(r#"{"argv": ["tool", "completion", "zsh"], "env": {"A": "b"}}"#)
+                .unwrap();
+        assert_eq!(generator.program(), Some("tool"));
+        assert_eq!(generator.args(), ["completion", "zsh"]);
+        assert_eq!(
+            serde_json::to_string(&generator).unwrap(),
+            r#"{"argv":["tool","completion","zsh"],"env":{"A":"b"}}"#
+        );
+
+        let error = serde_json::from_str::<Generator>(r#"{"argv": []}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("first argv element"), "{error}");
+        let unchecked = Generator {
+            argv: Vec::new(),
+            env: BTreeMap::new(),
+        };
+        assert_eq!(unchecked.program(), None);
+        assert!(unchecked.args().is_empty());
+    }
+
+    #[test]
+    fn command_names_reject_unsafe_cache_file_names() {
+        for name in ["pnpm", "a.b", "g++", "_x", "a@b", "a-b"] {
+            assert!(valid_command_name(name), "{name}");
+        }
+        for name in ["", "-x", ".", "..", "a/b", "../x", "a b", "a\u{e9}"] {
+            assert!(!valid_command_name(name), "{name:?}");
+        }
     }
 }
