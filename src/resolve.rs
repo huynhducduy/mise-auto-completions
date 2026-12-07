@@ -1,4 +1,4 @@
-use super::{registry, Result, Shell};
+use super::{ctx, registry, Result, Shell};
 use rustix::fs::{accessat, Access, AtFlags, CWD};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -189,12 +189,16 @@ struct Offer<'a> {
 }
 
 fn inventory() -> Result<(PathBuf, Inventory)> {
-    let mise = which("mise")
-        .ok_or("mise is missing from PATH")?
-        .canonicalize()?;
-    let output = Command::new(&mise)
-        .args(["--dry-run", "ls", "--installed", "--json", "--current"])
-        .output()?;
+    let mise = which("mise").ok_or("mise is missing from PATH")?;
+    let mise = ctx(mise.canonicalize(), || {
+        format!("resolving {}", mise.display())
+    })?;
+    let output = ctx(
+        Command::new(&mise)
+            .args(["--dry-run", "ls", "--installed", "--json", "--current"])
+            .output(),
+        || format!("running {}", mise.display()),
+    )?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr)
             .trim()

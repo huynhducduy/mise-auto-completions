@@ -10,6 +10,15 @@ mod resolve;
 mod script;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Name the failed operation, since an I/O error alone omits the path. This
+/// flattens the error to text, so do not use it where callers inspect the kind.
+fn ctx<T, E: std::fmt::Display>(
+    result: std::result::Result<T, E>,
+    what: impl FnOnce() -> String,
+) -> Result<T> {
+    result.map_err(|error| format!("{}: {error}", what()).into())
+}
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
