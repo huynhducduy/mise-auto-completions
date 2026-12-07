@@ -361,4 +361,186 @@ mod tests {
         assert_eq!(tlrc.path.unwrap(), Path::new("completions/_tldr"));
         assert_eq!(tlrc.filename.as_deref(), Some("_tldr"));
     }
+
+    fn bundled(path: Option<&str>, filename: Option<&str>) -> Recipe {
+        Recipe::Bundled(Bundled {
+            path: path.map(PathBuf::from),
+            filename: filename.map(String::from),
+        })
+    }
+
+    fn generate(argv: &[&str]) -> Recipe {
+        Recipe::Generate(Generator {
+            argv: argv.iter().map(|arg| arg.to_string()).collect(),
+            env: BTreeMap::new(),
+        })
+    }
+
+    fn named(name: &str) -> Entry {
+        Entry {
+            completion_name: Some(name.into()),
+            ..Entry::default()
+        }
+    }
+
+    #[test]
+    fn recipe_accepts_relative_bundled_path() {
+        assert!(bundled(Some("completions/_tldr"), None).validate().is_ok());
+    }
+
+    #[test]
+    fn recipe_rejects_absolute_bundled_path() {
+        assert!(bundled(Some("/etc/passwd"), None).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_parent_dir_in_bundled_path() {
+        assert!(bundled(Some("../escape"), None).validate().is_err());
+        assert!(bundled(Some("a/../../escape"), None).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_current_dir_in_bundled_path() {
+        assert!(bundled(Some("./completions/_tldr"), None)
+            .validate()
+            .is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_empty_bundled_path() {
+        assert!(bundled(Some(""), None).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_accepts_bundled_basename() {
+        assert!(bundled(None, Some("_tldr")).validate().is_ok());
+    }
+
+    #[test]
+    fn recipe_accepts_bundled_path_with_basename() {
+        assert!(bundled(Some("completions"), Some("_tldr"))
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn recipe_rejects_bundled_filename_with_slash() {
+        assert!(bundled(None, Some("dir/_tldr")).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_bundled_filename_with_trailing_slash() {
+        assert!(bundled(None, Some("_tldr/")).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_absolute_bundled_filename() {
+        assert!(bundled(None, Some("/_tldr")).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_dot_dot_bundled_filename() {
+        assert!(bundled(None, Some("..")).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_empty_bundled_filename() {
+        assert!(bundled(None, Some("")).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_bundled_without_path_or_filename() {
+        assert!(bundled(None, None).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_accepts_generator_with_executable() {
+        assert!(generate(&["tool", "completions"]).validate().is_ok());
+    }
+
+    #[test]
+    fn recipe_rejects_generator_with_empty_argv() {
+        assert!(generate(&[]).validate().is_err());
+    }
+
+    #[test]
+    fn recipe_rejects_generator_with_empty_executable() {
+        assert!(generate(&["", "completions"]).validate().is_err());
+    }
+
+    #[test]
+    fn entry_accepts_name_with_allowed_characters() {
+        assert!(named("a_B-c.d+e@f9").validate("tool").is_ok());
+    }
+
+    #[test]
+    fn entry_falls_back_to_tool_name_when_no_completion_name() {
+        assert!(Entry::default().validate("tool").is_ok());
+        assert!(Entry::default().validate("-tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_empty_name() {
+        assert!(named("").validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_leading_dash_name() {
+        assert!(named("-rf").validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_dot_name() {
+        assert!(named(".").validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_dot_dot_name() {
+        assert!(named("..").validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_path_separator_in_name() {
+        assert!(named("a/b").validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_shell_metacharacters_in_name() {
+        for name in ["a b", "a;b", "a$b", "a`b", "a'b", "a\"b", "a\nb", "a*b"] {
+            assert!(named(name).validate("tool").is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn entry_rejects_non_ascii_name() {
+        assert!(named("caf\u{e9}").validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_rejects_invalid_alias() {
+        let entry = Entry {
+            aliases: vec!["ok".into(), "-bad".into()],
+            ..Entry::default()
+        };
+        assert!(entry.validate("tool").is_err());
+    }
+
+    #[test]
+    fn entry_accepts_valid_alias() {
+        let entry = Entry {
+            aliases: vec!["ok".into(), "also.ok".into()],
+            ..Entry::default()
+        };
+        assert!(entry.validate("tool").is_ok());
+    }
+
+    #[test]
+    fn entry_rejects_invalid_recipe_and_names_the_shell() {
+        let entry = Entry {
+            fish: Some(generate(&[])),
+            ..Entry::default()
+        };
+        let error = entry.validate("tool").unwrap_err().to_string();
+        assert!(error.starts_with("fish: "), "{error}");
+    }
 }

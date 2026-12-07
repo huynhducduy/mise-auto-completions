@@ -75,6 +75,6 @@ The next prompt picks up additions, edits, and removals. If a custom file is inv
 
 ## Tests
 
-Run `cargo test --locked` with Python 3.8 or later, mise, zsh, bash, and fish on PATH. The integration suite runs the mise shell hooks against temporary linked installations and presses Tab in real interactive shells. Set `MISE_TEST_PNPM_ONE` and `MISE_TEST_PNPM_TWO` to absolute paths to two distinct standalone pnpm release executables to also test the real generators and completion servers.
+Run `cargo test --locked` with Python 3.8 or later, mise, zsh, bash, and fish on PATH. The integration suite runs the mise shell hooks against temporary linked installations and presses Tab in real interactive shells. Set `MISE_TEST_PNPM_ONE` and `MISE_TEST_PNPM_TWO` to absolute paths to two distinct standalone pnpm release executables to also test the real generators and completion servers. The shell integration tests print `skipping: <shell> not on PATH` and pass when zsh, bash, or fish is missing; set `MAC_REQUIRE_SHELLS=1` to make a missing shell fail them.
 
 The registry and parts of the zsh loader were adapted from [alltuner/mise-completions-sync](https://github.com/alltuner/mise-completions-sync). See [LICENSE](LICENSE).

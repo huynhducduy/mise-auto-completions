@@ -449,3 +449,151 @@ pub fn plan(shell: Shell, explain: bool) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installation(version: &str, path: &str) -> Installation {
+        Installation {
+            version: version.into(),
+            install_path: PathBuf::from(path),
+            installed: None,
+            active: None,
+        }
+    }
+
+    #[test]
+    fn short_name_returns_id_without_backend() {
+        assert_eq!(short_name("yq"), "yq");
+    }
+
+    #[test]
+    fn short_name_strips_aqua_owner() {
+        assert_eq!(short_name("aqua:mikefarah/yq"), "yq");
+    }
+
+    #[test]
+    fn short_name_strips_github_owner() {
+        assert_eq!(short_name("github:owner/repo"), "repo");
+    }
+
+    #[test]
+    fn short_name_keeps_backend_package_without_owner() {
+        assert_eq!(short_name("cargo:ripgrep"), "ripgrep");
+    }
+
+    #[test]
+    fn short_name_drops_numeric_version_suffix() {
+        assert_eq!(short_name("pipx:foo/1.2.3"), "foo");
+    }
+
+    #[test]
+    fn short_name_drops_v_prefixed_version_suffix() {
+        assert_eq!(short_name("pipx:foo/v1.2"), "foo");
+    }
+
+    #[test]
+    fn short_name_drops_latest_suffix() {
+        assert_eq!(short_name("pipx:foo/latest"), "foo");
+    }
+
+    #[test]
+    fn short_name_keeps_name_that_only_starts_with_v() {
+        assert_eq!(short_name("github:owner/vim"), "vim");
+    }
+
+    #[test]
+    fn short_name_keeps_name_with_digits_and_letters() {
+        assert_eq!(short_name("github:owner/k9s"), "k9s");
+    }
+
+    #[test]
+    fn short_name_keeps_lone_version_like_package() {
+        assert_eq!(short_name("cargo:1.2.3"), "1.2.3");
+    }
+
+    #[test]
+    fn short_name_uses_last_segment_of_scoped_npm_package() {
+        assert_eq!(short_name("npm:@scope/pkg"), "pkg");
+    }
+
+    #[test]
+    fn tool_names_match_accepts_identical_ids() {
+        assert!(tool_names_match("aqua:mikefarah/yq", "aqua:mikefarah/yq"));
+        assert!(tool_names_match("yq", "yq"));
+    }
+
+    #[test]
+    fn tool_names_match_accepts_short_name_for_backend_id() {
+        assert!(tool_names_match("aqua:mikefarah/yq", "yq"));
+        assert!(tool_names_match("github:owner/repo", "repo"));
+    }
+
+    #[test]
+    fn tool_names_match_accepts_short_name_ignoring_version_suffix() {
+        assert!(tool_names_match("pipx:foo/1.2.3", "foo"));
+    }
+
+    #[test]
+    fn tool_names_match_rejects_different_short_name() {
+        assert!(!tool_names_match("aqua:mikefarah/yq", "jq"));
+    }
+
+    #[test]
+    fn tool_names_match_rejects_owner_as_name() {
+        assert!(!tool_names_match("aqua:mikefarah/yq", "mikefarah"));
+    }
+
+    #[test]
+    fn tool_names_match_rejects_partial_name() {
+        assert!(!tool_names_match("aqua:mikefarah/yq", "y"));
+    }
+
+    #[test]
+    fn tool_names_match_requires_exact_id_for_backend_qualified_name() {
+        assert!(!tool_names_match(
+            "aqua:mikefarah/yq",
+            "github:mikefarah/yq"
+        ));
+        assert!(!tool_names_match("aqua:mikefarah/yq", "aqua:other/yq"));
+    }
+
+    #[test]
+    fn installed_and_active_accepts_unspecified_flags() {
+        assert!(installed_and_active(&installation("1.0.0", "/opt/tool")));
+    }
+
+    #[test]
+    fn installed_and_active_accepts_explicitly_true_flags() {
+        let mut install = installation("1.0.0", "/opt/tool");
+        install.installed = Some(true);
+        install.active = Some(true);
+        assert!(installed_and_active(&install));
+    }
+
+    #[test]
+    fn installed_and_active_rejects_inactive() {
+        let mut install = installation("1.0.0", "/opt/tool");
+        install.active = Some(false);
+        assert!(!installed_and_active(&install));
+    }
+
+    #[test]
+    fn installed_and_active_rejects_not_installed() {
+        let mut install = installation("1.0.0", "/opt/tool");
+        install.installed = Some(false);
+        assert!(!installed_and_active(&install));
+    }
+
+    #[test]
+    fn installed_and_active_rejects_relative_install_path() {
+        assert!(!installed_and_active(&installation("1.0.0", "tool")));
+        assert!(!installed_and_active(&installation("1.0.0", "")));
+    }
+
+    #[test]
+    fn installed_and_active_rejects_system_version() {
+        assert!(!installed_and_active(&installation("system", "/opt/tool")));
+    }
+}
