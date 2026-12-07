@@ -51,6 +51,13 @@ impl From<RecipeForm> for Recipe {
     }
 }
 
+fn relative_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
 impl Recipe {
     fn expand(&self, tool: &str) -> Self {
         let expand = |value: &String| value.replace("{}", tool);
@@ -76,12 +83,6 @@ impl Recipe {
                 if source.path.is_none() && source.filename.is_none() {
                     return Err("a bundled recipe needs path or filename".into());
                 }
-                fn relative_path(path: &Path) -> bool {
-                    !path.as_os_str().is_empty()
-                        && path
-                            .components()
-                            .all(|part| matches!(part, Component::Normal(_)))
-                }
                 if source
                     .path
                     .as_deref()
@@ -97,7 +98,7 @@ impl Recipe {
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            Self::Generate(_) => Ok(()),
         }
     }
 }

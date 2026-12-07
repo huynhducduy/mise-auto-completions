@@ -165,7 +165,7 @@ fn cache_entry(s: &Selection) -> Result<(PathBuf, FileIdentity)> {
     let before = identity(source)?;
     hash.update(serde_json::to_vec(&before)?);
     if let Some(h) = &s.helper {
-        hash.update(serde_json::to_vec(&identity(h)?)?)
+        hash.update(serde_json::to_vec(&identity(h)?)?);
     }
     let cache = cache_root()?.join(format!("{:x}", hash.finalize()));
     let filename = match s.shell {
@@ -273,7 +273,11 @@ fn materialize_with_cooldown(s: &Selection, obey_cooldown: bool) -> Result<PathB
 
 pub fn describe_recipe(s: &Selection) {
     if let Some(generator) = &s.generator {
-        println!("Generator: {:?} {:?}", s.source, &generator.argv[1..]);
+        println!(
+            "Generator: \"{}\" {:?}",
+            s.source.display(),
+            &generator.argv[1..]
+        );
         if !generator.env.is_empty() {
             println!("Recipe environment: {:?}", generator.env);
         }
@@ -328,7 +332,7 @@ mod tests {
                 argv: vec![
                     "generate".into(),
                     "one argument with spaces".into(),
-                    "".into(),
+                    String::new(),
                 ],
                 env: [("FIXTURE_SHELL".into(), "ends with spaces ".into())].into(),
             }),

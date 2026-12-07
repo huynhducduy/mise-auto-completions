@@ -140,9 +140,9 @@ fn bundled_source(root: &Path, source: &registry::Bundled) -> Option<PathBuf> {
     walkdir::WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .find(|e| e.file_name() == filename && e.path().is_file())
-        .map(|e| e.into_path())
+        .map(walkdir::DirEntry::into_path)
 }
 
 fn generator_path(

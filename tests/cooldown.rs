@@ -137,7 +137,7 @@ fn timeout_skips_generation_until_an_explicit_retry() {
     assert_eq!(fixture.calls(), "timeout\nerror\nerror\n");
 
     let forced = fixture.run(&["retry", "zsh", "pnpm"], "success");
-    assert!(forced.status.success(), "{:?}", forced);
+    assert!(forced.status.success(), "{forced:?}");
     assert!(!failure.exists());
     assert!(fixture.script("timeout").status.success());
     assert_eq!(fixture.calls(), "timeout\nerror\nerror\nsuccess\n");
@@ -166,7 +166,7 @@ fn replacing_the_generator_bypasses_its_cooldown() {
     fs::rename(replacement, &fixture.generator).unwrap();
 
     let generated = fixture.script("timeout");
-    assert!(generated.status.success(), "{:?}", generated);
+    assert!(generated.status.success(), "{generated:?}");
     let emitted = String::from_utf8(generated.stdout).unwrap();
     let path = emitted.lines().next().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "# new completion\n");
