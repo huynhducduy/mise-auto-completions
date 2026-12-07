@@ -29,7 +29,7 @@ pub fn record(name: &str, visible: &Path, selection: Selection, error: String) -
     let contents = serde_json::to_vec(&failure)?;
     let digest = format!("{:x}", Sha256::digest(&contents));
     let id = &digest[..ID_LEN];
-    let dir = script::cache_root()?.join("attempts");
+    let dir = script::cache_root()?.join(script::ATTEMPTS_DIR);
     ctx(fs::create_dir_all(&dir), || {
         format!("creating directory {}", dir.display())
     })?;
@@ -58,6 +58,8 @@ pub fn record(name: &str, visible: &Path, selection: Selection, error: String) -
     if existing != contents {
         return Err("failure attempt ID already in use".into());
     }
+    // A recurring failure keeps its record alive past the cache pruning age.
+    script::touch_if_old(&path);
     Ok(id.to_owned())
 }
 
@@ -69,7 +71,7 @@ pub fn diagnose(out: &mut impl Write, id: &str) -> Result<()> {
     {
         return Err("invalid failure attempt ID".into());
     }
-    let path = script::cache_root()?.join("attempts").join(id);
+    let path = script::cache_root()?.join(script::ATTEMPTS_DIR).join(id);
     let contents = match fs::read(&path) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

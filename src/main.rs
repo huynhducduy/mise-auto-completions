@@ -183,7 +183,11 @@ fn run(action: Action) -> std::result::Result<(), Failure> {
         },
         Action::Retry { shell, name } => {
             let (_, selection) = resolve::completion(shell, &name)?;
-            writeln!(out, "{}", script::retry(&selection)?.display())?;
+            let path = script::retry(&selection).map_err(|error| match error {
+                script::ScriptError::Cancelled => Failure::Silent,
+                error => error.into(),
+            })?;
+            writeln!(out, "{}", path.display())?;
         }
         Action::Registry {
             command: RegistryAction::Check,

@@ -27,7 +27,8 @@ const MAX_SCRIPT_BYTES: u64 = 16 << 20;
 const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const PRUNE_MARKER: &str = ".last-prune";
-const ATTEMPTS_DIR: &str = "attempts";
+pub(crate) const ATTEMPTS_DIR: &str = "attempts";
+const TOUCH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 type FileIdentity = (u64, u64, i64, i64);
 
 #[derive(Debug)]
@@ -329,6 +330,21 @@ pub fn retry(s: &Selection) -> std::result::Result<PathBuf, ScriptError> {
 /// regenerated on its next request.
 ///
 /// `script` is the path being returned to the caller; its entry is kept.
+/// Refresh a cache path's mtime once it is a day old, so a frequently used
+/// entry is never pruned. Errors are ignored.
+pub(crate) fn touch_if_old(path: &Path) {
+    let old = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > TOUCH_AFTER);
+    if old {
+        if let Ok(file) = fs::File::open(path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+}
+
 fn prune_cache(script: &Path) {
     let Some(entry) = script.parent() else {
         return;
@@ -400,6 +416,10 @@ fn materialize_with_cooldown(
 ) -> std::result::Result<PathBuf, ScriptError> {
     let (path, before) = cache_entry(s)?;
     if path.is_file() {
+        // Entries in use must not look stale to `prune_cache`.
+        if let Some(entry) = path.parent() {
+            touch_if_old(entry);
+        }
         return Ok(path);
     }
     let failure = path.with_file_name("last-error");
@@ -550,6 +570,36 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() - age)
             .unwrap();
+    }
+
+    #[test]
+    fn touch_if_old_refreshes_only_day_old_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let day = Duration::from_secs(24 * 60 * 60);
+        let old = temp.path().join("old");
+        let fresh = temp.path().join("fresh");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&fresh).unwrap();
+        backdate(&old, 40 * day);
+        backdate(&fresh, Duration::from_secs(60));
+        let fresh_before = fs::metadata(&fresh).unwrap().modified().unwrap();
+
+        touch_if_old(&old);
+        touch_if_old(&fresh);
+
+        assert!(
+            fs::metadata(&old)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .elapsed()
+                .unwrap()
+                < day
+        );
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().modified().unwrap(),
+            fresh_before
+        );
     }
 
     #[test]

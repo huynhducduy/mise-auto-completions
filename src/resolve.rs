@@ -1,14 +1,10 @@
 use super::{ctx, registry, Result, Shell};
-use rustix::{
-    fs::{accessat, Access, AtFlags, CWD},
-    process::{kill_process_group, Pid, Signal},
-};
+use rustix::fs::{accessat, Access, AtFlags, CWD};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{btree_map::Entry, BTreeMap},
     env, fmt,
     io::{self, Read, Seek, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -20,7 +16,8 @@ const MISE_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
-/// Run `cmd` to completion, killing its process group once `timeout` passes.
+/// Run `cmd` to completion, killing it once `timeout` passes. The child stays in
+/// this process's group so a terminal Ctrl-C reaches it too.
 /// Output goes to temporary files so neither stream can block the child.
 fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> {
     let describe = |cmd: &Command| {
@@ -37,7 +34,6 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> 
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
-        .process_group(0)
         .spawn()?;
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -45,7 +41,6 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> 
             break status;
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::new(
@@ -809,7 +804,7 @@ mod run_with_timeout_tests {
     #[test]
     fn hung_command_times_out_and_is_killed() {
         let dir = tempfile::tempdir().unwrap();
-        let fake = script(dir.path(), "sleep 30");
+        let fake = script(dir.path(), "exec sleep 30");
         let started = Instant::now();
         let err = run_with_timeout(
             Command::new(&fake).args(["--dry-run", "ls"]),
