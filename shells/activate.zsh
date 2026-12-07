@@ -38,21 +38,20 @@ __mac_refresh() {
   emulate -L zsh
   (( $+functions[compdef] )) && [[ ${(t)_comps} == association* ]] || return 0
   local -A __mac_next
-  local name plan path_state registry_state plan_status=0
+  local name plan path_state registry_state key plan_status=0
   path_state=$("$__mac_bin" path-state) || path_state=''
   registry_state=${path_state#* }
+  key=$PWD$'\x1f'$PATH$'\x1f'${__MISE_SESSION-}$'\x1f'$path_state
   # An invalid registry can only recover after a registry change or a forced refresh.
   if [[ ${1-} == --force ||
         ( ( -z $registry_state || ${__mac_bad_registry_state-} != "$registry_state" ) &&
-          ( ${__mac_pwd-} != "$PWD" || ${__mac_path-} != "$PATH" ||
-            ${__mac_session-} != "${__MISE_SESSION-}" ||
-            -z $path_state || ${__mac_path_state-} != "$path_state" ) ) ]]; then
+          ( -z $path_state || ${__mac_key-} != "$key" ) ) ]]; then
     unset __mac_bad_registry_state
     if plan=$("$__mac_bin" plan zsh); then
-      typeset -g __mac_pwd=$PWD __mac_path=$PATH __mac_session=${__MISE_SESSION-} __mac_path_state=$path_state
+      typeset -g __mac_key=$key
     else
       plan_status=$?
-      unset __mac_pwd
+      unset __mac_key
       plan=''
       if [[ $plan_status == 3 ]]; then  # Invalid custom registry
         typeset -g __mac_bad_registry_state=$registry_state

@@ -103,18 +103,16 @@ function __mac_offer -a name canonical selection
 end
 
 function __mac_refresh
-    set -l session (string join '' -- $__MISE_SESSION)
-    set -l path_value (string join : -- $PATH)
     set -l path_state ("$__mac_bin" path-state)
     set -l state_parts (string split -m 1 ' ' -- "$path_state")
     set -l registry_state "$state_parts[2]"
+    set -l key (string join \x1f -- "$PWD" (string join : -- $PATH) (string join '' -- $__MISE_SESSION) "$path_state")
     # An invalid registry can only recover after a registry change or a forced refresh.
     if test "$argv[1]" != --force
         if test -n "$registry_state"; and test "$__mac_bad_registry_state" = "$registry_state"
             return 0
         end
-        if test "$__mac_pwd" = "$PWD"; and test "$__mac_path" = "$path_value"; \
-                and test "$__mac_session" = "$session"; and test -n "$path_state"; and test "$__mac_path_state" = "$path_state"
+        if test -n "$path_state"; and test "$__mac_key" = "$key"
             return 0
         end
     end
@@ -122,12 +120,9 @@ function __mac_refresh
     set -l plan ("$__mac_bin" plan fish)
     set -l plan_status $status
     if test $plan_status -eq 0
-        set -g __mac_pwd "$PWD"
-        set -g __mac_path "$path_value"
-        set -g __mac_session "$session"
-        set -g __mac_path_state "$path_state"
+        set -g __mac_key "$key"
     else
-        set -e __mac_pwd
+        set -e __mac_key
         set plan
         if test $plan_status -eq 3 # Invalid custom registry
             set -g __mac_bad_registry_state "$registry_state"
