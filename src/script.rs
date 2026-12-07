@@ -2,7 +2,10 @@ use super::{ctx, registry::Generator, resolve::Selection, Result, Shell};
 use rustix::process::{kill_process_group, Pid, Signal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use signal_hook::{consts::SIGINT, flag, low_level, SigId};
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    flag, low_level, SigId,
+};
 use std::{
     env, fmt, fs,
     io::{self, Read, Seek, Write},
@@ -20,6 +23,7 @@ use std::{
 const GENERATOR_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMEOUT_COOLDOWN: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const MAX_SCRIPT_BYTES: u64 = 16 << 20;
 type FileIdentity = (u64, u64, i64, i64);
 
 #[derive(Debug)]
@@ -80,14 +84,22 @@ impl From<Box<dyn std::error::Error>> for ScriptError {
 
 struct Interrupt {
     received: Arc<AtomicBool>,
-    handler: SigId,
+    handlers: Vec<SigId>,
 }
 
 impl Interrupt {
     fn register() -> io::Result<Self> {
         let received = Arc::new(AtomicBool::new(false));
-        let handler = flag::register(SIGINT, Arc::clone(&received))?;
-        Ok(Self { received, handler })
+        let mut interrupt = Self {
+            received,
+            handlers: Vec::new(),
+        };
+        // Dropping a partially built value unregisters the handlers added so far.
+        for signal in [SIGINT, SIGTERM, SIGHUP] {
+            let handler = flag::register(signal, Arc::clone(&interrupt.received))?;
+            interrupt.handlers.push(handler);
+        }
+        Ok(interrupt)
     }
 
     fn received(&self) -> bool {
@@ -97,7 +109,9 @@ impl Interrupt {
 
 impl Drop for Interrupt {
     fn drop(&mut self) {
-        low_level::unregister(self.handler);
+        for handler in self.handlers.drain(..) {
+            low_level::unregister(handler);
+        }
     }
 }
 
@@ -112,6 +126,10 @@ fn stop_generator(child: &mut Child) {
     let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
     // Return promptly even if a process is stuck in a kernel operation.
     let _ = child.try_wait();
+}
+
+fn too_large() -> ScriptError {
+    ScriptError::Other(format!("generator output exceeds {MAX_SCRIPT_BYTES} bytes").into())
 }
 
 fn generate(
@@ -136,7 +154,7 @@ fn generate(
     // closing inherited pipe descriptors before the timeout can take effect.
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
-    // Catch Ctrl-C before starting a generator in its own process group. The
+    // Catch Ctrl-C, SIGTERM and SIGHUP before starting a generator in its own process group. The
     // terminal sends SIGINT to the helper's foreground group, not the generator.
     let interrupt = Interrupt::register()?;
     let child = Command::new(binary)
@@ -159,7 +177,13 @@ fn generate(
             return Err(ScriptError::Cancelled);
         }
         if let Some(status) = child.try_wait()? {
+            // Do not leave background processes started by the generator behind.
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
             break status;
+        }
+        if stdout.metadata()?.len() > MAX_SCRIPT_BYTES {
+            stop_generator(&mut child);
+            return Err(too_large());
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             stop_generator(&mut child);
@@ -189,6 +213,9 @@ fn generate(
         return Err(error.into());
     }
     let size = stdout.metadata()?.len();
+    if size > MAX_SCRIPT_BYTES {
+        return Err(too_large());
+    }
     stdout.rewind()?;
     let mut bytes = Vec::new();
     stdout.take(size).read_to_end(&mut bytes)?;
@@ -352,6 +379,61 @@ pub fn diagnose(s: &Selection) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn run_script(body: &str) -> std::result::Result<Vec<u8>, ScriptError> {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("generate");
+        fs::write(&executable, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        let generator = Generator {
+            argv: vec!["generate".into()],
+            env: Default::default(),
+        };
+        let selection = Selection {
+            shell: Shell::Zsh,
+            canonical: "generate".into(),
+            root: root.path().to_owned(),
+            version: "1".into(),
+            source: executable.clone(),
+            generator: Some(generator),
+            helper: None,
+        };
+        generate(
+            &selection,
+            &executable,
+            selection.generator.as_ref().unwrap(),
+        )
+    }
+
+    #[test]
+    fn generator_output_over_the_cap_is_rejected() {
+        let body = format!("head -c {} /dev/zero", MAX_SCRIPT_BYTES + 1);
+        let error = run_script(&body).unwrap_err();
+        assert!(error.to_string().contains("exceeds"), "{error}");
+    }
+
+    #[test]
+    fn generator_background_processes_are_killed() {
+        let root = tempfile::tempdir().unwrap();
+        let pid_file = root.path().join("pid");
+        let body = format!(
+            "sleep 30 >/dev/null 2>&1 &\necho $! > '{}'\necho ok",
+            pid_file.display()
+        );
+        assert_eq!(run_script(&body).unwrap(), b"ok\n");
+        let pid: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = Pid::from_raw(pid).unwrap();
+        // The killed process is reparented and reaped asynchronously.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(Instant::now() < deadline, "background process survived");
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
 
     #[test]
     fn missing_source_error_names_the_path() {
