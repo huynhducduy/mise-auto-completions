@@ -23,15 +23,60 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 type FileIdentity = (u64, u64, i64, i64);
 
 #[derive(Debug)]
-pub struct GenerationCancelled;
+pub enum ScriptError {
+    /// The user interrupted generation.
+    Cancelled,
+    /// A recent generator timeout is still suppressing new attempts.
+    Cooldown,
+    /// The generator did not finish within its time limit.
+    TimedOut {
+        secs: u64,
+    },
+    Other(Box<dyn std::error::Error>),
+}
 
-impl fmt::Display for GenerationCancelled {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("generation cancelled")
+impl fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("generation cancelled"),
+            Self::Cooldown => f.write_str("completion generator is cooling down after a timeout"),
+            Self::TimedOut { secs } => write!(f, "generator timed out after {secs} seconds"),
+            Self::Other(error) => error.fmt(f),
+        }
     }
 }
 
-impl std::error::Error for GenerationCancelled {}
+impl std::error::Error for ScriptError {}
+
+impl From<io::Error> for ScriptError {
+    fn from(error: io::Error) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<env::JoinPathsError> for ScriptError {
+    fn from(error: env::JoinPathsError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<String> for ScriptError {
+    fn from(message: String) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl From<&str> for ScriptError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl From<Box<dyn std::error::Error>> for ScriptError {
+    fn from(error: Box<dyn std::error::Error>) -> Self {
+        Self::Other(error)
+    }
+}
 
 struct Interrupt {
     received: Arc<AtomicBool>,
@@ -67,7 +112,11 @@ fn stop_generator(child: &mut Child) {
     let _ = child.try_wait();
 }
 
-fn generate(s: &Selection, binary: &Path, generator: &Generator) -> Result<Vec<u8>> {
+fn generate(
+    s: &Selection,
+    binary: &Path,
+    generator: &Generator,
+) -> std::result::Result<Vec<u8>, ScriptError> {
     // Keep runtime lookups made by the generator on the same installation.
     let path = generator
         .env
@@ -98,14 +147,14 @@ fn generate(s: &Selection, binary: &Path, generator: &Generator) -> Result<Vec<u
         .process_group(0)
         .spawn();
     let mut child = match child {
-        Err(_) if interrupt.received() => return Err(GenerationCancelled.into()),
+        Err(_) if interrupt.received() => return Err(ScriptError::Cancelled),
         result => result?,
     };
     let deadline = Instant::now() + GENERATOR_TIMEOUT;
     let status = loop {
         if interrupt.received() {
             stop_generator(&mut child);
-            return Err(GenerationCancelled.into());
+            return Err(ScriptError::Cancelled);
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -113,21 +162,16 @@ fn generate(s: &Selection, binary: &Path, generator: &Generator) -> Result<Vec<u
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             stop_generator(&mut child);
             if interrupt.received() {
-                return Err(GenerationCancelled.into());
+                return Err(ScriptError::Cancelled);
             }
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "generator timed out after {} seconds",
-                    GENERATOR_TIMEOUT.as_secs()
-                ),
-            )
-            .into());
+            return Err(ScriptError::TimedOut {
+                secs: GENERATOR_TIMEOUT.as_secs(),
+            });
         };
         thread::sleep(remaining.min(POLL_INTERVAL));
     };
     if interrupt.received() {
-        return Err(GenerationCancelled.into());
+        return Err(ScriptError::Cancelled);
     }
     if !status.success() {
         stderr.rewind()?;
@@ -185,7 +229,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn materialize_uncached(s: &Selection, path: &Path, before: FileIdentity) -> Result<()> {
+fn materialize_uncached(
+    s: &Selection,
+    path: &Path,
+    before: FileIdentity,
+) -> std::result::Result<(), ScriptError> {
     let source = &s.source;
     let bytes = match &s.generator {
         Some(generator) => generate(s, source, generator)?,
@@ -197,19 +245,8 @@ fn materialize_uncached(s: &Selection, path: &Path, before: FileIdentity) -> Res
     if identity(source)? != before {
         return Err("completion source changed during generation".into());
     }
-    write_atomic(path, &bytes)
+    Ok(write_atomic(path, &bytes)?)
 }
-
-#[derive(Debug)]
-pub struct Cooldown;
-
-impl fmt::Display for Cooldown {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("completion generator is cooling down after a timeout")
-    }
-}
-
-impl std::error::Error for Cooldown {}
 
 #[derive(Deserialize, Serialize)]
 struct CachedFailure {
@@ -233,31 +270,31 @@ fn cooling_down(path: &Path) -> bool {
             .is_ok_and(|failure| failure.timed_out)
 }
 
-pub fn materialize(s: &Selection) -> Result<PathBuf> {
+pub fn materialize(s: &Selection) -> std::result::Result<PathBuf, ScriptError> {
     materialize_with_cooldown(s, true)
 }
 
-pub fn retry(s: &Selection) -> Result<PathBuf> {
+pub fn retry(s: &Selection) -> std::result::Result<PathBuf, ScriptError> {
     materialize_with_cooldown(s, false)
 }
 
-fn materialize_with_cooldown(s: &Selection, obey_cooldown: bool) -> Result<PathBuf> {
+fn materialize_with_cooldown(
+    s: &Selection,
+    obey_cooldown: bool,
+) -> std::result::Result<PathBuf, ScriptError> {
     let (path, before) = cache_entry(s)?;
     if path.is_file() {
         return Ok(path);
     }
     let failure = path.with_file_name("last-error");
     if obey_cooldown && cooling_down(&failure) {
-        return Err(Cooldown.into());
+        return Err(ScriptError::Cooldown);
     }
     if let Err(error) = materialize_uncached(s, &path, before) {
-        if error.is::<GenerationCancelled>() {
+        if matches!(error, ScriptError::Cancelled) {
             return Err(error);
         }
-        let timed_out = s.generator.is_some()
-            && error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut);
+        let timed_out = matches!(error, ScriptError::TimedOut { .. });
         let record = CachedFailure {
             message: error.to_string(),
             timed_out,

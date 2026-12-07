@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{env, io, path::PathBuf, process::ExitCode};
+use std::{env, path::PathBuf, process::ExitCode};
 
 mod attempt;
 mod path_state;
@@ -9,6 +9,18 @@ mod registry;
 mod resolve;
 mod script;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Why `run` stopped: `Silent` exits nonzero without a message (cancelled generation).
+enum Failure {
+    Silent,
+    Error(Box<dyn std::error::Error>),
+}
+
+impl<E: Into<Box<dyn std::error::Error>>> From<E> for Failure {
+    fn from(error: E) -> Self {
+        Self::Error(error.into())
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -90,7 +102,7 @@ impl std::fmt::Display for Shell {
     }
 }
 
-fn run(action: Action) -> Result<()> {
+fn run(action: Action) -> std::result::Result<(), Failure> {
     match action {
         Action::Activate { shell } => {
             let binary = env::current_exe()?;
@@ -153,16 +165,13 @@ fn run(action: Action) -> Result<()> {
             }
             let path = match script::materialize(&selection) {
                 Ok(path) => path,
-                Err(error) if error.is::<script::Cooldown>() => return Err(error),
-                Err(error) if error.is::<script::GenerationCancelled>() => return Err(error),
+                Err(script::ScriptError::Cancelled) => return Err(Failure::Silent),
+                Err(error @ script::ScriptError::Cooldown) => return Err(error.into()),
                 Err(error) => {
                     // Aliases share a selection. The shell uses its hash to show
                     // at most one notice for this recipe during the session.
                     let key = Sha256::digest(selection_json.as_bytes());
-                    let outcome = if error
-                        .downcast_ref::<io::Error>()
-                        .is_some_and(|error| error.kind() == io::ErrorKind::TimedOut)
-                    {
+                    let outcome = if matches!(error, script::ScriptError::TimedOut { .. }) {
                         "timed out"
                     } else {
                         "failed"
@@ -175,7 +184,7 @@ fn run(action: Action) -> Result<()> {
                             "notice {key:x}\n{name} completion {outcome} (details could not be saved)."
                         ),
                     }
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
             let runtime_dir = if selection.source.ends_with(&selection.canonical) {
@@ -197,8 +206,8 @@ fn main() -> ExitCode {
     let is_plan = matches!(action, Action::Plan { .. });
     match run(action) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) if error.is::<script::GenerationCancelled>() => ExitCode::FAILURE,
-        Err(e) => {
+        Err(Failure::Silent) => ExitCode::FAILURE,
+        Err(Failure::Error(e)) => {
             eprintln!("mise-auto-completions: {e}");
             if is_plan && e.is::<registry::CustomRegistryError>() {
                 // Shell hooks distinguish an invalid registry from an inventory failure.
