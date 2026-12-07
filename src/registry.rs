@@ -1,8 +1,12 @@
 use super::{Result, Shell};
-use serde::{Deserialize, Serialize};
+use serde::{
+    de::{self, Error as _, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fmt, fs, io,
+    marker::PhantomData,
     path::{Component, Path, PathBuf},
 };
 
@@ -23,32 +27,83 @@ pub struct Bundled {
     pub filename: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(from = "RecipeForm")]
+#[derive(Clone, Debug)]
 pub enum Recipe {
     Generate(Generator),
     Bundled(Bundled),
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RecipeForm {
-    Argv(Vec<String>),
-    Generate(Generator),
-    Bundled(Bundled),
+/// Dispatches on the shape of the value instead of `#[serde(untagged)]`, so
+/// errors name the offending field or type rather than "did not match any variant".
+impl<'de> Deserialize<'de> for Recipe {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct RecipeVisitor;
+
+        impl<'de> Visitor<'de> for RecipeVisitor {
+            type Value = Recipe;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a recipe: an argv array, a generator table, or a bundled table")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> std::result::Result<Recipe, A::Error> {
+                let argv = Vec::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
+                Ok(Recipe::Generate(Generator {
+                    argv,
+                    env: BTreeMap::new(),
+                }))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<Recipe, A::Error> {
+                let table = toml::Table::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                let has = |keys: &[&str]| keys.iter().any(|key| table.contains_key(*key));
+                if has(&["path", "filename"]) {
+                    Bundled::deserialize(table)
+                        .map(Recipe::Bundled)
+                        .map_err(A::Error::custom)
+                } else if has(&["argv", "env"]) {
+                    Generator::deserialize(table)
+                        .map(Recipe::Generate)
+                        .map_err(A::Error::custom)
+                } else {
+                    let found = table
+                        .keys()
+                        .map(|key| format!("`{key}`"))
+                        .collect::<Vec<_>>();
+                    Err(A::Error::custom(format!(
+                        "recipe table has no recognized field (found {}), expected `argv` \
+                         (optionally `env`) for a generator, or `path`/`filename` for a bundled file",
+                        if found.is_empty() {
+                            "none".to_string()
+                        } else {
+                            found.join(", ")
+                        }
+                    )))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(RecipeVisitor)
+    }
 }
 
-impl From<RecipeForm> for Recipe {
-    fn from(form: RecipeForm) -> Self {
-        match form {
-            RecipeForm::Argv(argv) => Self::Generate(Generator {
-                argv,
-                env: BTreeMap::new(),
-            }),
-            RecipeForm::Generate(generator) => Self::Generate(generator),
-            RecipeForm::Bundled(bundled) => Self::Bundled(bundled),
-        }
-    }
+fn named_recipe<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    shell: &str,
+) -> std::result::Result<Option<Recipe>, D::Error> {
+    Option::deserialize(deserializer).map_err(|error| D::Error::custom(format!("{shell}: {error}")))
+}
+
+fn zsh_recipe<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Recipe>, D::Error> {
+    named_recipe(d, "zsh")
+}
+
+fn bash_recipe<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Recipe>, D::Error> {
+    named_recipe(d, "bash")
+}
+
+fn fish_recipe<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Recipe>, D::Error> {
+    named_recipe(d, "fish")
 }
 
 impl Recipe {
@@ -105,8 +160,11 @@ impl Recipe {
 #[derive(Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Entry {
+    #[serde(deserialize_with = "zsh_recipe")]
     zsh: Option<Recipe>,
+    #[serde(deserialize_with = "bash_recipe")]
     bash: Option<Recipe>,
+    #[serde(deserialize_with = "fish_recipe")]
     fish: Option<Recipe>,
     pub completion_name: Option<String>,
     pub aliases: Vec<String>,
@@ -167,21 +225,101 @@ impl Entry {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
 enum Definition {
     Pattern(String),
     Entry(Box<Entry>),
     Enabled(bool),
 }
 
+/// Dispatches on the shape of the value instead of `#[serde(untagged)]`, so
+/// errors keep serde's `unknown field` / `invalid type` text.
+impl<'de> Deserialize<'de> for Definition {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct DefinitionVisitor;
+
+        impl<'de> Visitor<'de> for DefinitionVisitor {
+            type Value = Definition;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a pattern name, a boolean, or a table of recipes")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> std::result::Result<Definition, E> {
+                Ok(Definition::Pattern(value.to_owned()))
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> std::result::Result<Definition, E> {
+                Ok(Definition::Enabled(value))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<Definition, A::Error> {
+                Entry::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(|entry| Definition::Entry(Box::new(entry)))
+            }
+        }
+
+        deserializer.deserialize_any(DefinitionVisitor)
+    }
+}
+
+/// Deserializes a table of values, prefixing errors with the offending key.
+fn keyed_table<'de, D, T>(
+    deserializer: D,
+    kind: &'static str,
+) -> std::result::Result<BTreeMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct KeyedTable<T>(&'static str, PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for KeyedTable<T> {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "a table of {}s", self.0)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut values = BTreeMap::new();
+            while let Some(key) = map.next_key::<String>()? {
+                let value = map
+                    .next_value::<T>()
+                    .map_err(|error| A::Error::custom(format!("{} {key:?}: {error}", self.0)))?;
+                values.insert(key, value);
+            }
+            Ok(values)
+        }
+    }
+
+    deserializer.deserialize_map(KeyedTable(kind, PhantomData))
+}
+
+fn patterns_table<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, Entry>, D::Error> {
+    keyed_table(d, "pattern")
+}
+
+fn tools_table<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, Definition>, D::Error> {
+    keyed_table(d, "tool")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegistryFile {
     schema_version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "patterns_table")]
     patterns: BTreeMap<String, Entry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "tools_table")]
     tools: BTreeMap<String, Definition>,
 }
 
@@ -326,6 +464,41 @@ pub fn load() -> Result<Registry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_error(content: &str) -> String {
+        RegistryFile::parse(content)
+            .err()
+            .expect("registry should be rejected")
+            .to_string()
+    }
+
+    #[test]
+    fn typos_in_custom_registry_name_the_tool_field_and_type() {
+        let error = parse_error(
+            "schema_version = 2\n[tools]\nfoo = { zhs = [\"foo\", \"completion\", \"zsh\"] }\n",
+        );
+        assert!(error.contains("tool \"foo\""), "{error}");
+        assert!(error.contains("unknown field `zhs`"), "{error}");
+        assert!(!error.contains("untagged"), "{error}");
+
+        let error = parse_error("schema_version = 2\n[tools]\nfoo = { zsh = \"foo\" }\n");
+        assert!(error.contains("tool \"foo\""), "{error}");
+        assert!(error.contains("zsh:"), "{error}");
+        assert!(error.contains("invalid type: string \"foo\""), "{error}");
+
+        let error =
+            parse_error("schema_version = 2\n[tools]\nfoo = { zsh = { argvs = [\"x\"] } }\n");
+        assert!(error.contains("`argvs`"), "{error}");
+
+        let error = parse_error("schema_version = 2\n[tools]\nfoo = 3\n");
+        assert!(error.contains("tool \"foo\""), "{error}");
+        assert!(error.contains("invalid type: integer"), "{error}");
+
+        let error = parse_error(
+            "schema_version = 2\n[tools]\nfoo = { bash = { argv = [\"foo\"], pth = \"x\" } }\n",
+        );
+        assert!(error.contains("unknown field `pth`"), "{error}");
+    }
 
     #[test]
     fn registry_retains_arguments_environments_and_bundled_paths() {
