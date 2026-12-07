@@ -209,3 +209,87 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posix_quote_wraps_plain_text_in_single_quotes() {
+        assert_eq!(Shell::Bash.quote("/usr/bin/mise"), "'/usr/bin/mise'");
+        assert_eq!(Shell::Zsh.quote("/usr/bin/mise"), "'/usr/bin/mise'");
+    }
+
+    #[test]
+    fn posix_quote_closes_and_reopens_around_single_quote() {
+        assert_eq!(Shell::Bash.quote("a'b"), r"'a'\''b'");
+        assert_eq!(Shell::Zsh.quote("a'b"), r"'a'\''b'");
+    }
+
+    #[test]
+    fn posix_quote_escapes_every_single_quote() {
+        assert_eq!(Shell::Bash.quote("''"), r"''\'''\'''");
+    }
+
+    #[test]
+    fn posix_quote_keeps_backslashes_literal() {
+        assert_eq!(Shell::Bash.quote(r"a\b"), r"'a\b'");
+        assert_eq!(Shell::Zsh.quote(r"a\'b"), r"'a\'\''b'");
+    }
+
+    #[test]
+    fn posix_quote_of_empty_string_is_empty_quotes() {
+        assert_eq!(Shell::Bash.quote(""), "''");
+        assert_eq!(Shell::Zsh.quote(""), "''");
+    }
+
+    #[test]
+    fn posix_quote_keeps_spaces_inside_the_quotes() {
+        assert_eq!(Shell::Bash.quote("/My Apps/mise"), "'/My Apps/mise'");
+    }
+
+    #[test]
+    fn posix_quote_keeps_newline_literal() {
+        assert_eq!(Shell::Zsh.quote("a\nb"), "'a\nb'");
+    }
+
+    #[test]
+    fn posix_quote_does_not_expand_shell_metacharacters() {
+        assert_eq!(Shell::Bash.quote("$(id) `id` $HOME"), "'$(id) `id` $HOME'");
+    }
+
+    #[test]
+    fn fish_quote_wraps_plain_text_in_single_quotes() {
+        assert_eq!(Shell::Fish.quote("/usr/bin/mise"), "'/usr/bin/mise'");
+    }
+
+    #[test]
+    fn fish_quote_escapes_single_quote_with_backslash() {
+        assert_eq!(Shell::Fish.quote("a'b"), r"'a\'b'");
+    }
+
+    #[test]
+    fn fish_quote_doubles_backslashes() {
+        assert_eq!(Shell::Fish.quote(r"a\b"), r"'a\\b'");
+    }
+
+    #[test]
+    fn fish_quote_escapes_backslash_before_quote_in_order() {
+        assert_eq!(Shell::Fish.quote(r"\'"), r"'\\\''");
+    }
+
+    #[test]
+    fn fish_quote_of_empty_string_is_empty_quotes() {
+        assert_eq!(Shell::Fish.quote(""), "''");
+    }
+
+    #[test]
+    fn fish_quote_keeps_spaces_inside_the_quotes() {
+        assert_eq!(Shell::Fish.quote("/My Apps/mise"), "'/My Apps/mise'");
+    }
+
+    #[test]
+    fn fish_quote_keeps_newline_literal() {
+        assert_eq!(Shell::Fish.quote("a\nb"), "'a\nb'");
+    }
+}
