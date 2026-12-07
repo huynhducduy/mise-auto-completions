@@ -2,7 +2,7 @@ use super::{registry, Result, Shell};
 use rustix::fs::{accessat, Access, AtFlags, CWD};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{btree_map::Entry, BTreeMap},
     env, fmt,
     path::{Path, PathBuf},
     process::Command,
@@ -165,7 +165,7 @@ fn generator_path(
         .filter(|p| belongs(p, root))
 }
 
-fn skip(explain: bool, name: &str, tool: &str, reason: fmt::Arguments<'_>) {
+fn skip(explain: bool, name: &str, tool: &str, reason: &SkipReason<'_>) {
     if explain {
         println!("skip {name} ({tool}): {reason}");
     }
@@ -204,6 +204,138 @@ fn inventory() -> Result<(PathBuf, Inventory)> {
     Ok((mise, serde_json::from_slice(&output.stdout)?))
 }
 
+enum SkipReason<'a> {
+    NoRecipe(Shell),
+    HelperUnavailable {
+        required: &'a str,
+        err: LookupError,
+    },
+    Lookup(LookupError),
+    OutsideInstall(&'a Path),
+    BundledMissing {
+        bundled: &'a registry::Bundled,
+        root: &'a Path,
+    },
+    GeneratorUnavailable {
+        program: &'a str,
+        root: &'a Path,
+    },
+    Superseded(&'a str),
+}
+
+impl fmt::Display for SkipReason<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRecipe(shell) => write!(f, "no recipe for {shell}"),
+            Self::HelperUnavailable { required, err } => {
+                write!(f, "required helper '{required}' unavailable ({err})")
+            }
+            Self::Lookup(err) => write!(f, "{err}"),
+            Self::OutsideInstall(binary) => write!(
+                f,
+                "PATH resolves to {} outside its active install directories",
+                binary.display()
+            ),
+            Self::BundledMissing { bundled, root } => {
+                let searched = bundled
+                    .path
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .chain(
+                        bundled
+                            .filename
+                            .iter()
+                            .map(|f| format!("any file named {f}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(" or ");
+                write!(
+                    f,
+                    "bundled completion missing under {} (looked for {searched})",
+                    root.display()
+                )
+            }
+            Self::GeneratorUnavailable { program, root } => {
+                write!(f, "generator '{program}' unavailable in {}", root.display())
+            }
+            Self::Superseded(winner) => write!(f, "recipe for '{winner}' takes precedence"),
+        }
+    }
+}
+
+fn active_installs<'a>(
+    tool: &'a str,
+    entry: &'a registry::Entry,
+    inventory: &'a Inventory,
+    registry: &registry::Registry,
+) -> Vec<&'a Installation> {
+    versions(inventory, tool)
+        .chain(
+            entry
+                .provided_by
+                .iter()
+                .flat_map(|provider| versions(inventory, provider)),
+        )
+        .filter_map(|(id, install)| {
+            // An exact entry replaces the short-name entry for this
+            // installation. Independent companion entries can still use it.
+            let shadowed = id != tool
+                && tool_names_match(id, tool)
+                && (registry.entries.contains_key(id) || registry.disabled.contains(id));
+            (!shadowed).then_some(install)
+        })
+        .collect()
+}
+
+fn select_source<'a>(
+    recipe: &'a registry::Recipe,
+    binary: &Path,
+    install: &'a Installation,
+    helper: Option<&Path>,
+    mise: &Path,
+) -> std::result::Result<(PathBuf, Option<registry::Generator>), SkipReason<'a>> {
+    match recipe {
+        registry::Recipe::Bundled(bundled) => bundled_source(&install.install_path, bundled)
+            .map(|source| (source, None))
+            .ok_or(SkipReason::BundledMissing {
+                bundled,
+                root: &install.install_path,
+            }),
+        registry::Recipe::Generate(generator) => {
+            let program = &generator.argv[0];
+            generator_path(program, binary, &install.install_path, helper, mise)
+                .map(|source| (source, Some(generator.clone())))
+                .ok_or(SkipReason::GeneratorUnavailable {
+                    program,
+                    root: &install.install_path,
+                })
+        }
+    }
+}
+
+fn insert_offer<'a>(
+    offers: &mut BTreeMap<&'a str, Offer<'a>>,
+    explain: bool,
+    name: &'a str,
+    next: Offer<'a>,
+) {
+    match offers.entry(name) {
+        Entry::Vacant(offer) => {
+            offer.insert(next);
+        }
+        Entry::Occupied(mut offer) => {
+            if next.rank < offer.get().rank {
+                let loser = offer.get().tool;
+                skip(explain, name, loser, &SkipReason::Superseded(next.tool));
+                offer.insert(next);
+            } else {
+                let winner = offer.get().tool;
+                skip(explain, name, next.tool, &SkipReason::Superseded(winner));
+            }
+        }
+    }
+}
+
 fn offers<'a>(
     shell: Shell,
     explain: bool,
@@ -213,22 +345,7 @@ fn offers<'a>(
 ) -> BTreeMap<&'a str, Offer<'a>> {
     let mut offers = BTreeMap::new();
     for (tool, entry) in &registry.entries {
-        let active: Vec<_> = versions(inventory, tool)
-            .chain(
-                entry
-                    .provided_by
-                    .iter()
-                    .flat_map(|provider| versions(inventory, provider)),
-            )
-            .filter_map(|(id, install)| {
-                // An exact entry replaces the short-name entry for this
-                // installation. Independent companion entries can still use it.
-                let shadowed = id != tool
-                    && tool_names_match(id, tool)
-                    && (registry.entries.contains_key(id) || registry.disabled.contains(id));
-                (!shadowed).then_some(install)
-            })
-            .collect();
+        let active = active_installs(tool, entry, inventory, registry);
         if active.is_empty() {
             continue;
         }
@@ -236,7 +353,7 @@ fn offers<'a>(
         let names = || std::iter::once(canonical).chain(&entry.aliases);
         let Some(recipe) = entry.recipe(shell, tool) else {
             for name in names() {
-                skip(explain, name, tool, format_args!("no recipe for {shell}"));
+                skip(explain, name, tool, &SkipReason::NoRecipe(shell));
             }
             continue;
         };
@@ -244,13 +361,9 @@ fn offers<'a>(
             Some(required) => match selected_binary(required, mise) {
                 Ok(path) => Some(path),
                 Err(err) => {
+                    let reason = SkipReason::HelperUnavailable { required, err };
                     for name in names() {
-                        skip(
-                            explain,
-                            name,
-                            tool,
-                            format_args!("required helper '{required}' unavailable ({err})"),
-                        );
+                        skip(explain, name, tool, &reason);
                     }
                     continue;
                 }
@@ -261,75 +374,22 @@ fn offers<'a>(
             let binary = match selected_binary(name, mise) {
                 Ok(path) => path,
                 Err(err) => {
-                    skip(explain, name, tool, format_args!("{err}"));
+                    skip(explain, name, tool, &SkipReason::Lookup(err));
                     continue;
                 }
             };
             let Some(install) = active.iter().find(|i| belongs(&binary, &i.install_path)) else {
-                skip(
-                    explain,
-                    name,
-                    tool,
-                    format_args!(
-                        "PATH resolves to {} outside its active install directories",
-                        binary.display()
-                    ),
-                );
+                skip(explain, name, tool, &SkipReason::OutsideInstall(&binary));
                 continue;
             };
-            let (source, generator) = match &recipe {
-                registry::Recipe::Bundled(bundled) => {
-                    let Some(source) = bundled_source(&install.install_path, bundled) else {
-                        if explain {
-                            let searched = bundled
-                                .path
-                                .iter()
-                                .map(|p| p.display().to_string())
-                                .chain(
-                                    bundled
-                                        .filename
-                                        .iter()
-                                        .map(|f| format!("any file named {f}")),
-                                )
-                                .collect::<Vec<_>>()
-                                .join(" or ");
-                            skip(
-                                true,
-                                name,
-                                tool,
-                                format_args!(
-                                    "bundled completion missing under {} (looked for {searched})",
-                                    install.install_path.display()
-                                ),
-                            );
-                        }
+            let (source, generator) =
+                match select_source(&recipe, &binary, install, helper.as_deref(), mise) {
+                    Ok(selected) => selected,
+                    Err(reason) => {
+                        skip(explain, name, tool, &reason);
                         continue;
-                    };
-                    (source, None)
-                }
-                registry::Recipe::Generate(generator) => {
-                    let program = &generator.argv[0];
-                    let Some(source) = generator_path(
-                        program,
-                        &binary,
-                        &install.install_path,
-                        helper.as_deref(),
-                        mise,
-                    ) else {
-                        skip(
-                            explain,
-                            name,
-                            tool,
-                            format_args!(
-                                "generator '{program}' unavailable in {}",
-                                install.install_path.display()
-                            ),
-                        );
-                        continue;
-                    };
-                    (source, Some(generator.clone()))
-                }
-            };
+                    }
+                };
             let selection = Selection {
                 shell,
                 canonical: canonical.clone(),
@@ -340,36 +400,12 @@ fn offers<'a>(
                 helper: helper.clone(),
             };
             // Canonical command entries take priority over another tool's alias.
-            let rank = (name != canonical, tool != name);
             let next = Offer {
-                rank,
+                rank: (name != canonical, tool != name),
                 tool,
                 selection,
             };
-            match offers.entry(name.as_str()) {
-                std::collections::btree_map::Entry::Vacant(offer) => {
-                    offer.insert(next);
-                }
-                std::collections::btree_map::Entry::Occupied(mut offer) => {
-                    if rank < offer.get().rank {
-                        skip(
-                            explain,
-                            name,
-                            offer.get().tool,
-                            format_args!("recipe for '{tool}' takes precedence"),
-                        );
-                        offer.insert(next);
-                    } else {
-                        let winner = offer.get().tool;
-                        skip(
-                            explain,
-                            name,
-                            tool,
-                            format_args!("recipe for '{winner}' takes precedence"),
-                        );
-                    }
-                }
-            }
+            insert_offer(&mut offers, explain, name, next);
         }
     }
     offers
