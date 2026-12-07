@@ -153,7 +153,7 @@ pub(crate) fn cache_root() -> Result<PathBuf> {
     let root = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| dirs::home_dir().map(|p| p.join(".cache")))
+        .or_else(|| env::home_dir().map(|p| p.join(".cache")))
         .ok_or("missing cache directory")?;
     Ok(root.join("mise-auto-completions/v1"))
 }

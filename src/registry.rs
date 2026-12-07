@@ -434,7 +434,7 @@ pub fn custom_paths() -> impl Iterator<Item = PathBuf> {
     let data_home = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| dirs::home_dir().map(|path| path.join(".local/share")));
+        .or_else(|| env::home_dir().map(|path| path.join(".local/share")));
     alongside
         .into_iter()
         .chain(data_home.map(|path| path.join("mise-auto-completions/registry.toml")))
