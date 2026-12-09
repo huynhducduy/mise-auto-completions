@@ -109,7 +109,10 @@ fn explains_failures_and_prefers_an_exact_bundled_path() {
     }
     assert!(report.contains(exact.to_str().unwrap()), "{report}");
     assert!(!report.contains(fallback.to_str().unwrap()), "{report}");
-    assert!(!report.contains("__mise_auto_completions_offer"), "{report}");
+    assert!(
+        !report.contains("__mise_auto_completions_offer"),
+        "{report}"
+    );
 
     let shell_plan = plan(&[]);
     assert!(shell_plan.starts_with("__mise_auto_completions_offer 'zoxide' 'zoxide' "));

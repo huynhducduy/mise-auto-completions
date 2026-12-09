@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from lifecycle import executable, mise_fixture
 
 
-PROMPT = "__MAC_READY__> "
+PROMPT = "__COMPLETION_TEST_READY__> "
 SHELL_ARGS = {
     "bash": ["--noprofile", "--norc", "-i"],
     "zsh": ["-f", "-i"],
@@ -30,7 +30,7 @@ SHELL_ARGS = {
 SETUP = {
     "bash": '''
         set -o emacs
-        _mac_record() { printf '\\nMAC_RESULT %s\\n' "$*"; }
+        _completion_test_record() { printf '\\nCOMPLETION_TEST_RESULT %s\\n' "$*"; }
         complete -W original pn
         eval "$(mise activate bash)"
         eval "$("$CLI" activate bash)"
@@ -38,17 +38,17 @@ SETUP = {
     "zsh": '''
         bindkey -e
         autoload -Uz compinit
-        compinit -D
-        _mac_record() { printf '\\nMAC_RESULT %s\\n' "$*"; }
-        _mac_original() { compadd original; }
-        compdef _mac_original pn
+        compinit -u -D
+        _completion_test_record() { printf '\\nCOMPLETION_TEST_RESULT %s\\n' "$*"; }
+        _completion_test_original() { compadd original; }
+        compdef _completion_test_original pn
         eval "$(mise activate zsh)"
         eval "$("$CLI" activate zsh)"
     ''',
     "fish": '''
         fish_default_key_bindings
-        function _mac_record
-            printf '\\nMAC_RESULT %s\\n' (string join ' ' -- $argv)
+        function _completion_test_record
+            printf '\\nCOMPLETION_TEST_RESULT %s\\n' (string join ' ' -- $argv)
         end
         complete -c pn -fa original
         mise activate fish | source
@@ -116,7 +116,7 @@ class Terminal:
     def complete(self, partial, expected, notice=None):
         # Tab runs the editor's normal completion. Ctrl-A then adds a recorder
         # in front of the completed line so Enter captures the words safely.
-        return self.command(partial + "\t\x01_mac_record ", f"MAC_RESULT {expected}", notice)
+        return self.command(partial + "\t\x01_completion_test_record ", f"COMPLETION_TEST_RESULT {expected}", notice)
 
 
 @contextmanager
@@ -215,10 +215,10 @@ def check_generator_failure(terminal, root, shell):
     mode.write_text("fail")
     if shell == "bash":
         (root / "one/local file").touch()
-        terminal.command('_mac_count() { printf "\\nMAC_RESULT %s:%s\\n" "$#" "$*"; }')
+        terminal.command('_completion_test_count() { printf "\\nCOMPLETION_TEST_RESULT %s:%s\\n" "$#" "$*"; }')
         failure = terminal.command(
-            "pnpm local\t\x01_mac_count ",
-            "MAC_RESULT 2:pnpm local file",
+            "pnpm local\t\x01_completion_test_count ",
+            "COMPLETION_TEST_RESULT 2:pnpm local file",
             "pnpm completion failed",
         )
     else:
