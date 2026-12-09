@@ -5,6 +5,8 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 description = "Activate version-aware shell completions for tools selected by mise"
+repository = "https://github.com/huynhducduy/mise-auto-completions"
+homepage = "https://github.com/huynhducduy/mise-auto-completions"
 
 [lints.rust]
 unsafe_code = "forbid"
