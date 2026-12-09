@@ -1,7 +1,7 @@
 setopt err_exit
 trap 'print -u2 -- "failed at line $LINENO"' ZERR
 autoload -Uz compinit
-compinit -D
+compinit -u -D
 eval "$(mise activate zsh)"
 _fixture_shared() { print -r -- original; }
 compdef _fixture_shared pn

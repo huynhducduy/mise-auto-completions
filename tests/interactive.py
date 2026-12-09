@@ -38,7 +38,7 @@ SETUP = {
     "zsh": '''
         bindkey -e
         autoload -Uz compinit
-        compinit -D
+        compinit -u -D
         _completion_test_record() { printf '\\nCOMPLETION_TEST_RESULT %s\\n' "$*"; }
         _completion_test_original() { compadd original; }
         compdef _completion_test_original pn
