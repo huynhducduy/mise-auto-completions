@@ -8,7 +8,7 @@ compdef _fixture_shared pn
 before=$FPATH
 eval "$("$CLI" activate zsh)"
 cd "$FIXTURE/one"
-[[ ${_comps[pn]} == '__mac_complete pn' && ! -f "$FIXTURE/generations" ]]
+[[ ${_comps[pn]} == '__mise_auto_completions_complete pn' && ! -f "$FIXTURE/generations" ]]
 check() {
     local -a words=( "$1" )
     eval "${_comps[$1]}" > "$FIXTURE/result"
@@ -29,16 +29,16 @@ check hyperfine static-two
 print -r -- 'print -r -- static-edited' > "$FIXTURE/tools/hyperfine/2.0.0/_hyperfine"
 check hyperfine static-edited
 export PATH="$FIXTURE/shadow:$PATH"
-__mac_refresh
+__mise_auto_completions_refresh
 [[ ${_comps[pn]} == _fixture_shared ]]
 check pnpm pnpm-two
 shadow_path=$PATH
 mv "$FIXTURE/shadow/pn" "$FIXTURE/shadow/pnpm"
-__mac_refresh
-[[ $PATH == "$shadow_path" && ${_comps[pn]} == '__mac_complete pn' ]]
+__mise_auto_completions_refresh
+[[ $PATH == "$shadow_path" && ${_comps[pn]} == '__mise_auto_completions_complete pn' ]]
 check pn pnpm-two
 mv "$FIXTURE/shadow/pnpm" "$FIXTURE/shadow/pn"
-__mac_refresh
+__mise_auto_completions_refresh
 [[ ${_comps[pn]} == _fixture_shared ]]
 chmod -x "$FIXTURE/shadow/pn"
 mise-auto-completions-refresh
@@ -47,5 +47,5 @@ chmod +x "$FIXTURE/shadow/pn"
 mise-auto-completions-refresh
 compdef custom_completion uvx
 cd "$FIXTURE/outside"
-[[ ${_comps[pn]} == _fixture_shared && ${_comps[uvx]} == custom_completion && ${_comps[pnpm]-} != '__mac_complete pnpm' ]]
+[[ ${_comps[pn]} == _fixture_shared && ${_comps[uvx]} == custom_completion && ${_comps[pnpm]-} != '__mise_auto_completions_complete pnpm' ]]
 [[ $FPATH == "$before" ]]

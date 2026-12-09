@@ -1,14 +1,14 @@
 # Indexed arrays keep this hook usable with macOS's Bash 3.2.
-__mac_index() {
+__mise_auto_completions_index() {
     local i
-    for i in "${!__mac_owned[@]}"; do
-        if [[ ${__mac_owned[i]} == "$1" ]]; then __mac_i=$i; return 0; fi
+    for i in "${!__mise_auto_completions_owned[@]}"; do
+        if [[ ${__mise_auto_completions_owned[i]} == "$1" ]]; then __mise_auto_completions_i=$i; return 0; fi
     done
     return 1
 }
 
 # Check bash-completion's search order without sourcing other completion scripts.
-__mac_has_native_stub() {
+__mise_auto_completions_has_native_stub() {
     local loader=$1 word=$2 name=${2##*/} dir prefix file command_path source_info REPLY
     local user_dir=${BASH_COMPLETION_USER_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/bash-completion}
     local -a dirs=() paths=() roots prefixes=('') files
@@ -67,7 +67,7 @@ __mac_has_native_stub() {
     return 1
 }
 
-__mac_load_native() {
+__mise_auto_completions_load_native() {
     local name=${1##*/} spec loader path_spec
     spec=$(complete -p -D 2>/dev/null) || return 1
     case $spec in
@@ -75,7 +75,7 @@ __mac_load_native() {
         *' -F _completion_loader '*) loader=_completion_loader ;;
         *) return 1 ;;
     esac
-    __mac_has_native_stub "$loader" "$1" || return 1
+    __mise_auto_completions_has_native_stub "$loader" "$1" || return 1
     if [[ $1 != "$name" ]]; then
         path_spec=$(complete -p -- "$1" 2>/dev/null) || path_spec=
     fi
@@ -87,91 +87,91 @@ __mac_load_native() {
         complete -r -- "$1" 2>/dev/null || :
         eval "$path_spec"
     fi
-    complete -F __mac_complete "$name"
+    complete -F __mise_auto_completions_complete "$name"
     return 1
 }
 
-__mac_offer() {
-    local name=$1 __mac_i previous
+__mise_auto_completions_offer() {
+    local name=$1 __mise_auto_completions_i previous
     if declare -F "$name" >/dev/null || alias "$name" >/dev/null 2>&1; then return 0; fi
-    if ! __mac_index "$name"; then
+    if ! __mise_auto_completions_index "$name"; then
         [[ $(type -t -- "$name") == file ]] || return 0
         previous=$(complete -p "$name" 2>/dev/null) || previous=
         [[ $previous == *' -F __mise_complete_'* ]] && return 0
-        __mac_owned+=("$name")
-        __mac_index "$name"
-        __mac_previous[__mac_i]=$previous
-        complete -F __mac_complete "$name"
+        __mise_auto_completions_owned+=("$name")
+        __mise_auto_completions_index "$name"
+        __mise_auto_completions_previous[__mise_auto_completions_i]=$previous
+        complete -F __mise_auto_completions_complete "$name"
     fi
-    __mac_seen[__mac_i]=1
-    __mac_selection[__mac_i]=$3
-    __mac_names[__mac_i]=$2
+    __mise_auto_completions_seen[__mise_auto_completions_i]=1
+    __mise_auto_completions_selection[__mise_auto_completions_i]=$3
+    __mise_auto_completions_names[__mise_auto_completions_i]=$2
 }
 
-__mac_refresh() {
+__mise_auto_completions_refresh() {
     local previous_status=$? name i spec plan path_state registry_state key plan_status=0
-    local -a __mac_seen=()
-    path_state=$("$__mac_bin" path-state) || path_state=
+    local -a __mise_auto_completions_seen=()
+    path_state=$("$__mise_auto_completions_bin" path-state) || path_state=
     registry_state=${path_state#* }
     key=$PWD$'\x1f'$PATH$'\x1f'${__MISE_SESSION-}$'\x1f'$path_state
     # An invalid registry can only recover after a registry change or a forced refresh.
     if [[ ${1-} == --force ||
-          ( ( -z $registry_state || ${__mac_bad_registry_state-} != "$registry_state" ) &&
-            ( -z $path_state || ${__mac_key-} != "$key" ) ) ]]; then
-        unset __mac_bad_registry_state
-        if plan=$("$__mac_bin" plan bash); then
-            __mac_key=$key
+          ( ( -z $registry_state || ${__mise_auto_completions_bad_registry_state-} != "$registry_state" ) &&
+            ( -z $path_state || ${__mise_auto_completions_key-} != "$key" ) ) ]]; then
+        unset __mise_auto_completions_bad_registry_state
+        if plan=$("$__mise_auto_completions_bin" plan bash); then
+            __mise_auto_completions_key=$key
         else
             plan_status=$?
-            unset __mac_key
+            unset __mise_auto_completions_key
             plan=
             if [[ $plan_status == 3 ]]; then  # Invalid custom registry
-                __mac_bad_registry_state=$registry_state
+                __mise_auto_completions_bad_registry_state=$registry_state
             fi
         fi
-        __mac_plan=$plan
+        __mise_auto_completions_plan=$plan
     fi
-    eval "${__mac_plan-}"
-    for i in "${!__mac_owned[@]}"; do
-        [[ ${__mac_seen[i]-} ]] && continue
-        name=${__mac_owned[i]}
+    eval "${__mise_auto_completions_plan-}"
+    for i in "${!__mise_auto_completions_owned[@]}"; do
+        [[ ${__mise_auto_completions_seen[i]-} ]] && continue
+        name=${__mise_auto_completions_owned[i]}
         spec=$(complete -p "$name" 2>/dev/null) || spec=
         [[ $spec == *' -F __mise_complete_'* ]] && continue
-        if [[ $spec == "complete -F __mac_complete $name" ]]; then
+        if [[ $spec == "complete -F __mise_auto_completions_complete $name" ]]; then
             complete -r "$name"
-            eval "${__mac_previous[i]}"
+            eval "${__mise_auto_completions_previous[i]}"
         fi
-        unset '__mac_owned[i]' '__mac_previous[i]' '__mac_selection[i]' '__mac_names[i]'
+        unset '__mise_auto_completions_owned[i]' '__mise_auto_completions_previous[i]' '__mise_auto_completions_selection[i]' '__mise_auto_completions_names[i]'
     done
     if [[ ${1-} == --force ]]; then return "$plan_status"; fi
     return "$previous_status"
 }
 
 mise-auto-completions-refresh() {
-    __mac_refresh --force
+    __mise_auto_completions_refresh --force
 }
 
-__mac_queue_notice() {
+__mise_auto_completions_queue_notice() {
     local header=${1%%$'\n'*} key
     [[ $- == *i* && $header == 'notice '* ]] || return 0
     key=${header#'notice '}
-    [[ " ${__mac_notified-} " != *" $key "* ]] || return 0
-    __mac_notified="${__mac_notified-} $key"
-    __mac_pending_notices=${__mac_pending_notices-}${1#*$'\n'}$'\n'
+    [[ " ${__mise_auto_completions_notified-} " != *" $key "* ]] || return 0
+    __mise_auto_completions_notified="${__mise_auto_completions_notified-} $key"
+    __mise_auto_completions_pending_notices=${__mise_auto_completions_pending_notices-}${1#*$'\n'}$'\n'
 }
 
-__mac_show_notices() {
+__mise_auto_completions_show_notices() {
     local previous_status=$?
-    if [[ -n ${__mac_pending_notices-} ]]; then
-        printf '%s' "$__mac_pending_notices" >&2
-        __mac_pending_notices=
+    if [[ -n ${__mise_auto_completions_pending_notices-} ]]; then
+        printf '%s' "$__mise_auto_completions_pending_notices" >&2
+        __mise_auto_completions_pending_notices=
     fi
     return "$previous_status"
 }
 
 # Source in a subshell so vendor functions, aliases and registrations disappear
 # together. Emit quoted replies and completion options back to Readline's shell.
-__mac_dispatch() (
+__mise_auto_completions_dispatch() (
     local name=$1 canonical=$2 file=$3 previous=$4 current=$5 preceding=$6
     local runtime=${file#*$'\n'}
     if [[ $runtime != "$file" ]]; then
@@ -246,11 +246,11 @@ __mac_dispatch() (
         if [[ -n $fn ]]; then
             local -a saved_words=("${COMP_WORDS[@]}")
             local saved_line=$COMP_LINE saved_point=$COMP_POINT saved_cword=$COMP_CWORD
-            __mac_compgen_handler() {
+            __mise_auto_completions_compgen_handler() {
                 COMP_WORDS=("${saved_words[@]}") COMP_LINE=$saved_line COMP_POINT=$saved_point COMP_CWORD=$saved_cword
                 "$fn" "$name" "$current" "$preceding"
             }
-            options+=(-F __mac_compgen_handler)
+            options+=(-F __mise_auto_completions_compgen_handler)
         fi
         while IFS= read -r entry; do COMPREPLY+=("$entry"); done < <(compgen "${options[@]}" -- "$current" 2>/dev/null)
     fi
@@ -261,11 +261,11 @@ __mac_dispatch() (
     return 0
 )
 
-__mac_complete() {
-    local name=${1##*/} __mac_i file reply visible
+__mise_auto_completions_complete() {
+    local name=${1##*/} __mise_auto_completions_i file reply visible
     COMPREPLY=()
-    __mac_index "$name" || return 0
-    if [[ -z ${__mac_previous[__mac_i]} ]] && __mac_load_native "$@"; then
+    __mise_auto_completions_index "$name" || return 0
+    if [[ -z ${__mise_auto_completions_previous[__mise_auto_completions_i]} ]] && __mise_auto_completions_load_native "$@"; then
         # Bash retries the request using the newly registered mise loader.
         return 124
     fi
@@ -274,27 +274,27 @@ __mac_complete() {
     visible=$(type -aP -- "$name") || visible=
     visible=${visible%%$'\n'*}
     if [[ $1 != */* || $1 -ef $visible ]]; then
-        if ! file=$("$__mac_bin" script "$name" "$visible" "${__mac_selection[__mac_i]}" 2>/dev/null); then
-            __mac_queue_notice "$file"
+        if ! file=$("$__mise_auto_completions_bin" script "$name" "$visible" "${__mise_auto_completions_selection[__mise_auto_completions_i]}" 2>/dev/null); then
+            __mise_auto_completions_queue_notice "$file"
             file=
         fi
     fi
-    reply=$(__mac_dispatch "$name" "${__mac_names[__mac_i]}" "$file" "${__mac_previous[__mac_i]}" "$2" "$3" 3>&1 >&2)
+    reply=$(__mise_auto_completions_dispatch "$name" "${__mise_auto_completions_names[__mise_auto_completions_i]}" "$file" "${__mise_auto_completions_previous[__mise_auto_completions_i]}" "$2" "$3" 3>&1 >&2)
     eval "$reply"
 }
 
-if declare -p chpwd_functions >/dev/null 2>&1 && [[ " ${chpwd_functions[*]} " != *' __mac_refresh '* ]]; then
-    chpwd_functions+=(__mac_refresh)
+if declare -p chpwd_functions >/dev/null 2>&1 && [[ " ${chpwd_functions[*]} " != *' __mise_auto_completions_refresh '* ]]; then
+    chpwd_functions+=(__mise_auto_completions_refresh)
 fi
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
-    [[ " ${PROMPT_COMMAND[*]} " == *' __mac_refresh '* ]] || PROMPT_COMMAND+=(__mac_refresh)
-    [[ " ${PROMPT_COMMAND[*]} " == *' __mac_show_notices '* ]] || PROMPT_COMMAND+=(__mac_show_notices)
+    [[ " ${PROMPT_COMMAND[*]} " == *' __mise_auto_completions_refresh '* ]] || PROMPT_COMMAND+=(__mise_auto_completions_refresh)
+    [[ " ${PROMPT_COMMAND[*]} " == *' __mise_auto_completions_show_notices '* ]] || PROMPT_COMMAND+=(__mise_auto_completions_show_notices)
 else
-    if [[ $'\n'${PROMPT_COMMAND-}$'\n' != *$'\n__mac_refresh\n'* ]]; then
-        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__mac_refresh
+    if [[ $'\n'${PROMPT_COMMAND-}$'\n' != *$'\n__mise_auto_completions_refresh\n'* ]]; then
+        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__mise_auto_completions_refresh
     fi
-    if [[ $'\n'${PROMPT_COMMAND-}$'\n' != *$'\n__mac_show_notices\n'* ]]; then
-        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__mac_show_notices
+    if [[ $'\n'${PROMPT_COMMAND-}$'\n' != *$'\n__mise_auto_completions_show_notices\n'* ]]; then
+        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__mise_auto_completions_show_notices
     fi
 fi
-__mac_refresh --force
+__mise_auto_completions_refresh --force

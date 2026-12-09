@@ -50,7 +50,7 @@ cd "$FIXTURE/outside"
 emit fish_prompt
 check pn original
 check uvx custom
-string match -q '*__mac_candidates*' -- (complete -c pnpm); and exit 15
+string match -q '*__mise_auto_completions_candidates*' -- (complete -c pnpm); and exit 15
 mkdir "$FIXTURE/system"
 ln -s /bin/echo "$FIXTURE/system/uv"
 set -gx PATH "$FIXTURE/system" $PATH

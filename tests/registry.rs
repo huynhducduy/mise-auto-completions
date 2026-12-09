@@ -109,10 +109,13 @@ fn explains_failures_and_prefers_an_exact_bundled_path() {
     }
     assert!(report.contains(exact.to_str().unwrap()), "{report}");
     assert!(!report.contains(fallback.to_str().unwrap()), "{report}");
-    assert!(!report.contains("__mac_offer"), "{report}");
+    assert!(
+        !report.contains("__mise_auto_completions_offer"),
+        "{report}"
+    );
 
     let shell_plan = plan(&[]);
-    assert!(shell_plan.starts_with("__mac_offer 'zoxide' 'zoxide' "));
+    assert!(shell_plan.starts_with("__mise_auto_completions_offer 'zoxide' 'zoxide' "));
     assert_eq!(shell_plan.lines().count(), 1, "{shell_plan}");
     fs::remove_file(exact).unwrap();
     let report = plan(&["--explain"]);

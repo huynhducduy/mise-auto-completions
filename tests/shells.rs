@@ -11,13 +11,18 @@ fn on_path(program: &str) -> bool {
 }
 
 /// Returns true when a required shell is missing and the test should be skipped.
-/// Setting MAC_REQUIRE_SHELLS=1 turns a missing shell into a test failure.
+/// Setting MISE_AUTO_COMPLETIONS_REQUIRE_SHELLS=1 turns a missing shell into a test failure.
 fn skip_missing_shells() -> bool {
-    let require = env::var("MAC_REQUIRE_SHELLS").is_ok_and(|value| value == "1");
+    let require = env::var("MISE_AUTO_COMPLETIONS_REQUIRE_SHELLS")
+        .or_else(|_| env::var("MAC_REQUIRE_SHELLS"))
+        .is_ok_and(|value| value == "1");
     let mut skip = false;
     for shell in ["zsh", "bash", "fish"] {
         if !on_path(shell) {
-            assert!(!require, "{shell} not on PATH and MAC_REQUIRE_SHELLS=1");
+            assert!(
+                !require,
+                "{shell} not on PATH and the shell tests are required"
+            );
             eprintln!("skipping: {shell} not on PATH");
             skip = true;
         }
