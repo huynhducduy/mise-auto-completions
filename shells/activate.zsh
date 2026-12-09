@@ -36,6 +36,8 @@ __mac_offer() {
 
 __mac_refresh() {
   emulate -L zsh
+  # This run covers any directory change made earlier in the current command line.
+  typeset -g __mac_line_running=0
   (( $+functions[compdef] )) && [[ ${(t)_comps} == association* ]] || return 0
   local -A __mac_next
   local name plan path_state registry_state key plan_status=0
@@ -45,16 +47,20 @@ __mac_refresh() {
   # An invalid registry can only recover after a registry change or a forced refresh.
   if [[ ${1-} == --force ||
         ( ( -z $registry_state || ${__mac_bad_registry_state-} != "$registry_state" ) &&
-          ( -z $path_state || ${__mac_key-} != "$key" ) ) ]]; then
-    unset __mac_bad_registry_state
+          ( -z $path_state || ( ${__mac_key-} != "$key" && ${__mac_failed_key-} != "$key" ) ) ) ]]; then
+    unset __mac_bad_registry_state __mac_failed_key
     if plan=$("$__mac_bin" plan zsh); then
       typeset -g __mac_key=$key
     else
       plan_status=$?
       unset __mac_key
+      # Do not retry, or repeat mise's error, until the inputs change.
+      typeset -g __mac_failed_key=$key
       plan=''
       if [[ $plan_status == 3 ]]; then  # Invalid custom registry
         typeset -g __mac_bad_registry_state=$registry_state
+      else
+        print -u2 -r -- 'mise-auto-completions: scan failed; not retrying until the directory, PATH or mise session changes. Run mise-auto-completions-refresh to retry.'
       fi
     fi
     typeset -g __mac_plan=$plan
@@ -73,6 +79,25 @@ __mac_refresh() {
     unset "__mac_previous[$name]" "__mac_selection[$name]" "__mac_names[$name]"
   done
   if [[ ${1-} == --force ]]; then return $plan_status; fi
+  return 0
+}
+
+# Tab completion needs a prompt, and the precmd run after a command line sees its
+# final directory, PATH and PATH metadata. Leave the chpwd run to that precmd
+# when a command line is running and our precmd hook is still registered. Run at
+# once when no precmd is coming, such as after `precmd_functions=()`.
+__mac_precmd_registered() {
+  emulate -L zsh
+  (( ${precmd_functions[(Ie)__mac_refresh]} ))
+}
+
+__mac_preexec() {
+  [[ -o interactive ]] && __mac_precmd_registered && typeset -g __mac_line_running=1
+  return 0
+}
+
+__mac_chpwd() {
+  (( ${__mac_line_running-0} )) && __mac_precmd_registered || __mac_refresh
   return 0
 }
 
@@ -171,7 +196,9 @@ __mac_complete() {
 
 autoload -Uz add-zsh-hook
 zmodload zsh/parameter
-add-zsh-hook chpwd __mac_refresh
+add-zsh-hook -d chpwd __mac_refresh  # Hook of an earlier activation in this shell
+add-zsh-hook chpwd __mac_chpwd
+add-zsh-hook preexec __mac_preexec
 add-zsh-hook precmd __mac_refresh
 add-zsh-hook precmd __mac_show_notices
 __mac_refresh --force

@@ -1,4 +1,9 @@
-use super::{ctx, registry::Generator, resolve::Selection, Result, Shell};
+use super::{
+    ctx,
+    registry::Generator,
+    resolve::{Backoff, Selection},
+    Result, Shell,
+};
 use rustix::process::{kill_process_group, Pid, Signal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,7 +27,6 @@ use std::{
 
 const GENERATOR_TIMEOUT: Duration = Duration::from_secs(2);
 const TIMEOUT_COOLDOWN: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_SCRIPT_BYTES: u64 = 16 << 20;
 const CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -176,6 +180,7 @@ fn generate(
         result => result?,
     };
     let deadline = Instant::now() + GENERATOR_TIMEOUT;
+    let mut backoff = Backoff::new();
     let status = loop {
         if interrupt.received() {
             stop_generator(&mut child);
@@ -199,7 +204,7 @@ fn generate(
                 secs: GENERATOR_TIMEOUT.as_secs(),
             });
         };
-        thread::sleep(remaining.min(POLL_INTERVAL));
+        thread::sleep(backoff.next(remaining));
     };
     if interrupt.received() {
         return Err(ScriptError::Cancelled);
@@ -486,6 +491,7 @@ pub fn diagnose(out: &mut impl Write, s: &Selection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolve::POLL_INTERVAL;
     use std::os::unix::fs::PermissionsExt;
 
     fn run_script(body: &str) -> std::result::Result<Vec<u8>, ScriptError> {

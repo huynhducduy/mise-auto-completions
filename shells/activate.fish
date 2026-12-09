@@ -115,17 +115,24 @@ function __mac_refresh
         if test -n "$path_state"; and test "$__mac_key" = "$key"
             return 0
         end
+        # A failed plan is not retried, and its error not repeated, until the inputs change.
+        if test -n "$path_state"; and test "$__mac_failed_key" = "$key"
+            return 0
+        end
     end
-    set -e __mac_bad_registry_state
+    set -e __mac_bad_registry_state __mac_failed_key
     set -l plan ("$__mac_bin" plan fish)
     set -l plan_status $status
     if test $plan_status -eq 0
         set -g __mac_key "$key"
     else
         set -e __mac_key
+        set -g __mac_failed_key "$key"
         set plan
         if test $plan_status -eq 3 # Invalid custom registry
             set -g __mac_bad_registry_state "$registry_state"
+        else
+            echo 'mise-auto-completions: scan failed; not retrying until the directory, PATH or mise session changes. Run mise-auto-completions-refresh to retry.' >&2
         end
     end
     set -g __mac_next

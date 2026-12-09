@@ -7,14 +7,33 @@ use std::{
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::OnceLock,
     thread,
     time::{Duration, Instant},
 };
 
 // mise runs on the prompt path, so a hung mise must not freeze the shell.
 const MISE_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const POLL_START: Duration = Duration::from_micros(500);
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Sleep length for a child-wait loop: short at first so a fast child is noticed
+/// promptly, doubling up to `POLL_INTERVAL` so a slow child costs no more CPU.
+pub(crate) struct Backoff(Duration);
+
+impl Backoff {
+    pub(crate) fn new() -> Self {
+        Self(POLL_START)
+    }
+
+    /// The next sleep, clamped to `remaining` so it cannot pass the deadline.
+    pub(crate) fn next(&mut self, remaining: Duration) -> Duration {
+        let step = self.0.min(remaining);
+        self.0 = (self.0 * 2).min(POLL_INTERVAL);
+        step
+    }
+}
 
 /// Run `cmd` to completion, killing it once `timeout` passes. The child stays in
 /// this process's group so a terminal Ctrl-C reaches it too.
@@ -36,6 +55,7 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> 
         .stderr(stderr.try_clone()?)
         .spawn()?;
     let deadline = Instant::now() + timeout;
+    let mut backoff = Backoff::new();
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -52,7 +72,7 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Output> 
                 ),
             ));
         };
-        thread::sleep(remaining.min(POLL_INTERVAL));
+        thread::sleep(backoff.next(remaining));
     };
     let read = |file: &mut std::fs::File| -> io::Result<Vec<u8>> {
         file.rewind()?;
@@ -169,24 +189,61 @@ impl fmt::Display for LookupError {
     }
 }
 
-fn selected_binary(name: &str, mise: &Path) -> std::result::Result<PathBuf, LookupError> {
+/// The first executable called `name` in `dirs`, in order.
+fn find_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| executable(path))
+}
+
+/// Every active tool's bin directory from one `mise bin-paths` call, so a plan
+/// resolves its shims without a `mise which` spawn per name. A failure yields
+/// no directories and each name falls back to `mise which`.
+fn bin_dirs(mise: &Path) -> &'static [PathBuf] {
+    static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        run_with_timeout(
+            Command::new(mise).args(["--dry-run", "bin-paths"]),
+            MISE_TIMEOUT,
+        )
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.lines().map(PathBuf::from).collect())
+        .unwrap_or_default()
+    })
+}
+
+fn which_with_mise(name: &str, mise: &Path) -> Option<PathBuf> {
+    let out = run_with_timeout(
+        Command::new(mise).args(["--dry-run", "which", name]),
+        MISE_TIMEOUT,
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let target = PathBuf::from(std::str::from_utf8(&out.stdout).ok()?.trim_end());
+    (target.is_absolute() && executable(&target)).then_some(target)
+}
+
+fn lookup(
+    name: &str,
+    mise: &Path,
+    resolve_shim: impl FnOnce() -> Option<PathBuf>,
+) -> std::result::Result<PathBuf, LookupError> {
     let path = which(name).ok_or(LookupError::Missing)?;
     if name != "mise" && path.canonicalize().is_ok_and(|p| p == mise) {
-        let resolve = || {
-            let out = run_with_timeout(
-                Command::new(mise).args(["--dry-run", "which", name]),
-                MISE_TIMEOUT,
-            )
-            .ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            let target = PathBuf::from(std::str::from_utf8(&out.stdout).ok()?.trim_end());
-            (target.is_absolute() && executable(&target)).then_some(target)
-        };
-        return resolve().ok_or(LookupError::Shim(path));
+        return resolve_shim().ok_or(LookupError::Shim(path));
     }
     Ok(path)
+}
+
+fn selected_binary(name: &str, mise: &Path) -> std::result::Result<PathBuf, LookupError> {
+    lookup(name, mise, || {
+        find_in_dirs(name, bin_dirs(mise)).or_else(|| which_with_mise(name, mise))
+    })
 }
 
 /// Recheck the shell's command path on Tab, including a mise shim whose target
@@ -199,7 +256,8 @@ pub fn still_selected(name: &str, visible: &Path, root: &Path) -> bool {
         return false;
     };
     visible.canonicalize().is_ok_and(|p| p == mise)
-        && selected_binary(name, &mise).is_ok_and(|p| belongs(&p, root))
+        // One name on Tab: a single `mise which` beats listing every bin dir.
+        && lookup(name, &mise, || which_with_mise(name, &mise)).is_ok_and(|p| belongs(&p, root))
 }
 
 fn bundled_source(root: &Path, source: &registry::Bundled) -> Option<PathBuf> {
@@ -616,6 +674,21 @@ pub fn plan(out: &mut impl Write, shell: Shell, explain: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn backoff_doubles_to_the_cap_and_respects_the_deadline() {
+        let mut backoff = Backoff::new();
+        let far = Duration::from_secs(60);
+        let steps: Vec<_> = (0..8).map(|_| backoff.next(far)).collect();
+        let micros: Vec<_> = steps.iter().map(Duration::as_micros).collect();
+        assert_eq!(
+            micros,
+            [500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]
+        );
+        let left = Duration::from_micros(300);
+        assert_eq!(backoff.next(left), left);
+        assert_eq!(backoff.next(Duration::ZERO), Duration::ZERO);
+    }
+
     fn installation(version: &str, path: &str) -> Installation {
         Installation {
             version: version.into(),
@@ -757,6 +830,41 @@ mod tests {
     #[test]
     fn installed_and_active_rejects_system_version() {
         assert!(!installed_and_active(&installation("system", "/opt/tool")));
+    }
+
+    fn exe(dir: &Path, name: &str, mode: u32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn find_in_dirs_returns_first_directory_with_the_executable() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        exe(one.path(), "other", 0o755);
+        let wanted = exe(two.path(), "tool", 0o755);
+        exe(two.path(), "other", 0o755);
+        let dirs = [one.path().to_owned(), two.path().to_owned()];
+        assert_eq!(find_in_dirs("tool", &dirs), Some(wanted));
+        assert_eq!(find_in_dirs("other", &dirs), Some(one.path().join("other")));
+    }
+
+    #[test]
+    fn find_in_dirs_skips_non_executable_and_missing_entries() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        exe(one.path(), "tool", 0o644);
+        std::fs::create_dir(one.path().join("dir")).unwrap();
+        let wanted = exe(two.path(), "tool", 0o755);
+        let dirs = [
+            one.path().join("missing"),
+            one.path().to_owned(),
+            two.path().to_owned(),
+        ];
+        assert_eq!(find_in_dirs("tool", &dirs), Some(wanted));
+        assert_eq!(find_in_dirs("dir", &dirs), None);
+        assert_eq!(find_in_dirs("absent", &dirs), None);
     }
 }
 

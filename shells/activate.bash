@@ -1,10 +1,38 @@
-# Indexed arrays keep this hook usable with macOS's Bash 3.2.
+# Indexed arrays keep this hook usable with macOS's Bash 3.2, which has no
+# associative arrays. Each owned name maps to its array index through a variable
+# whose name encodes the command name. Command names only contain letters,
+# digits and _-.+@, so replacing each other character with an underscore and a
+# letter is reversible. Set __mac_v to the variable name, or fail for other names.
+__mac_ixvar() {
+    __mac_v=$1
+    if [[ $__mac_v == *[!a-zA-Z0-9]* ]]; then
+        [[ $__mac_v == *[!a-zA-Z0-9_.+@-]* ]] && return 1
+        __mac_v=${__mac_v//_/_u}
+        __mac_v=${__mac_v//-/_d}
+        __mac_v=${__mac_v//./_p}
+        __mac_v=${__mac_v//+/_a}
+        __mac_v=${__mac_v//@/_t}
+    fi
+    __mac_v=__mac_ix_$__mac_v
+}
+
+# Set the caller's __mac_i to the index of owned name $1.
 __mac_index() {
-    local i
-    for i in "${!__mac_owned[@]}"; do
-        if [[ ${__mac_owned[i]} == "$1" ]]; then __mac_i=$i; return 0; fi
-    done
-    return 1
+    local __mac_v
+    __mac_ixvar "$1" || return 1
+    __mac_i=${!__mac_v-}
+    [[ -n $__mac_i && ${__mac_owned[__mac_i]-} == "$1" ]]
+}
+
+# Record that owned name $1 lives at index $2, or forget it when $2 is empty.
+__mac_index_set() {
+    local __mac_v
+    __mac_ixvar "$1" || return 0
+    if [[ -n ${2-} ]]; then
+        printf -v "$__mac_v" %s "$2"
+    else
+        unset "$__mac_v"
+    fi
 }
 
 # Check bash-completion's search order without sourcing other completion scripts.
@@ -69,6 +97,9 @@ __mac_has_native_stub() {
 
 __mac_load_native() {
     local name=${1##*/} spec loader path_spec
+    # Bash 3.2 has no default compspec, and Bash 4 and later fail here until one is
+    # set. This builtin call has the same status as the capture below without a fork.
+    complete -p -D >/dev/null 2>&1 || return 1
     spec=$(complete -p -D 2>/dev/null) || return 1
     case $spec in
         *' -F _comp_complete_load '*) loader=_comp_complete_load ;;
@@ -93,13 +124,15 @@ __mac_load_native() {
 
 __mac_offer() {
     local name=$1 __mac_i previous
-    if declare -F "$name" >/dev/null || alias "$name" >/dev/null 2>&1; then return 0; fi
+    if { declare -F "$name" || alias "$name"; } >/dev/null 2>&1; then return 0; fi
     if ! __mac_index "$name"; then
         [[ $(type -t -- "$name") == file ]] || return 0
         previous=$(complete -p "$name" 2>/dev/null) || previous=
         [[ $previous == *' -F __mise_complete_'* ]] && return 0
         __mac_owned+=("$name")
-        __mac_index "$name"
+        local -a __mac_keys=("${!__mac_owned[@]}")
+        __mac_i=${__mac_keys[${#__mac_keys[@]}-1]}
+        __mac_index_set "$name" "$__mac_i"
         __mac_previous[__mac_i]=$previous
         complete -F __mac_complete "$name"
     fi
@@ -117,16 +150,20 @@ __mac_refresh() {
     # An invalid registry can only recover after a registry change or a forced refresh.
     if [[ ${1-} == --force ||
           ( ( -z $registry_state || ${__mac_bad_registry_state-} != "$registry_state" ) &&
-            ( -z $path_state || ${__mac_key-} != "$key" ) ) ]]; then
-        unset __mac_bad_registry_state
+            ( -z $path_state || ( ${__mac_key-} != "$key" && ${__mac_failed_key-} != "$key" ) ) ) ]]; then
+        unset __mac_bad_registry_state __mac_failed_key
         if plan=$("$__mac_bin" plan bash); then
             __mac_key=$key
         else
             plan_status=$?
             unset __mac_key
+            # Do not retry, or repeat mise's error, until the inputs change.
+            __mac_failed_key=$key
             plan=
             if [[ $plan_status == 3 ]]; then  # Invalid custom registry
                 __mac_bad_registry_state=$registry_state
+            else
+                printf '%s\n' 'mise-auto-completions: scan failed; not retrying until the directory, PATH or mise session changes. Run mise-auto-completions-refresh to retry.' >&2
             fi
         fi
         __mac_plan=$plan
@@ -141,6 +178,7 @@ __mac_refresh() {
             complete -r "$name"
             eval "${__mac_previous[i]}"
         fi
+        __mac_index_set "$name"
         unset '__mac_owned[i]' '__mac_previous[i]' '__mac_selection[i]' '__mac_names[i]'
     done
     if [[ ${1-} == --force ]]; then return "$plan_status"; fi
@@ -282,6 +320,12 @@ __mac_complete() {
     reply=$(__mac_dispatch "$name" "${__mac_names[__mac_i]}" "$file" "${__mac_previous[__mac_i]}" "$2" "$3" 3>&1 >&2)
     eval "$reply"
 }
+
+# Index names owned by an earlier activation in this shell.
+for __mac_i in "${!__mac_owned[@]}"; do
+    __mac_index_set "${__mac_owned[__mac_i]}" "$__mac_i"
+done
+unset __mac_i
 
 if declare -p chpwd_functions >/dev/null 2>&1 && [[ " ${chpwd_functions[*]} " != *' __mac_refresh '* ]]; then
     chpwd_functions+=(__mac_refresh)

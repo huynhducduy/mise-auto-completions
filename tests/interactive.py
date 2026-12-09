@@ -321,10 +321,36 @@ def check_tab(cli, shell, releases):
             terminal.command('cd "$FIXTURE/outside"')
             terminal.complete("pn ori", "pn original")
             check_custom_registry(terminal, root, shell, releases[0][0])
+            if shell == "zsh" and releases[0][1] is None:
+                check_zsh_hooks(terminal, root)
             if shell == "bash" and releases[0][1] is None:
                 check_bash_packslip(terminal, root, binary)
         if shell == "bash" and releases[0][1] is None:
             check_bash_system_packslip(root, binary, env)
+
+
+def check_zsh_hooks(terminal, root):
+    log = root / "refresh-log"
+    executable(root / "logged-cli", 'echo "$1" >> "$FIXTURE/refresh-log"\nexec "$CLI" "$@"')
+    terminal.command('__mac_bin="$FIXTURE/logged-cli"')
+    terminal.command('cd "$FIXTURE/outside"')
+    # The real preexec hook defers both directory changes to the precmd that follows.
+    log.unlink(missing_ok=True)
+    terminal.command('cd "$FIXTURE/one"; cd "$FIXTURE/two"')
+    calls = log.read_text().splitlines()
+    assert calls == ["path-state", "plan"], calls
+    terminal.complete("pn run project-", "pn run project-two")
+    # Without our precmd hook nothing would end the deferral, so cd refreshes at once.
+    terminal.command("precmd_functions=()")
+    for project in ("one", "two", "one"):
+        terminal.command(f'cd "$FIXTURE/{project}"')
+        terminal.complete("pn run project-", f"pn run project-{project}")
+    log.unlink()
+    terminal.command('cd "$FIXTURE/two"; cd "$FIXTURE/one"')
+    calls = log.read_text().splitlines()
+    assert calls.count("path-state") == 2, calls
+    terminal.complete("pn run project-", "pn run project-one")
+    terminal.command('cd "$FIXTURE/outside"')
 
 
 def check_bash_packslip(terminal, root, binary):
