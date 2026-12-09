@@ -188,6 +188,34 @@ struct Run {
     reached_the_end: bool,
 }
 
+/// An interactive bash that has no terminal says so on stderr. Bash 3.2 prints
+/// only the second line below. Bash 5 on Linux prints both.
+fn without_job_control_noise(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| {
+            !line.starts_with("bash: cannot set terminal process group")
+                && !line.ends_with("no job control in this shell")
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+#[test]
+fn job_control_noise_from_an_interactive_bash_is_dropped_and_real_errors_are_kept() {
+    let linux = "bash: cannot set terminal process group (2155): Inappropriate ioctl for device\n\
+                 bash: no job control in this shell\n";
+    assert_eq!(without_job_control_noise(linux), "");
+    assert_eq!(
+        without_job_control_noise("bash: no job control in this shell\n"),
+        ""
+    );
+    assert_eq!(
+        without_job_control_noise(&format!("{linux}real error\n")),
+        "real error\n"
+    );
+}
+
 /// Evaluate `plan` the way the hook for `shell` does, `evals` times and after
 /// `setup`, in an empty directory. A shell is interactive, as the hook's notice
 /// queue requires, and bash runs under `set -eu`.
@@ -235,12 +263,7 @@ fn evaluate(shell: &str, setup: &str, plan: &str, evals: usize) -> Run {
     let mut run = Run {
         printed: Vec::new(),
         evals: Vec::new(),
-        // A bash that has no terminal says so when it is interactive.
-        stderr: String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .filter(|l| !l.ends_with("no job control in this shell"))
-            .map(|l| format!("{l}\n"))
-            .collect(),
+        stderr: without_job_control_noise(&String::from_utf8_lossy(&output.stderr)),
         created: fs::read_dir(&work)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
