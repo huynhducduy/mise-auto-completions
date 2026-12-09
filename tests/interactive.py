@@ -321,12 +321,70 @@ def check_tab(cli, shell, releases):
             terminal.command('cd "$FIXTURE/outside"')
             terminal.complete("pn ori", "pn original")
             check_custom_registry(terminal, root, shell, releases[0][0])
+            check_project_registry(terminal, root, shell, releases[0][0])
             if shell == "zsh" and releases[0][1] is None:
                 check_zsh_hooks(terminal, root)
             if shell == "bash" and releases[0][1] is None:
                 check_bash_packslip(terminal, root, binary)
         if shell == "bash" and releases[0][1] is None:
             check_bash_system_packslip(root, binary, env)
+
+
+def check_project_registry(terminal, root, shell, version):
+    terminal.command('cd "$FIXTURE/outside"')
+    project = root / "one"
+    registry = project / ".mise-auto-completions.toml"
+    filename = f"project.{shell}"
+    script = {
+        "bash": "complete -W project-registry-override pnpm\n",
+        "fish": "complete -c pnpm -fa project-registry-override\n",
+        "zsh": "#compdef pnpm\ncompadd -Q -- project-registry-override\n",
+    }
+    (root / "tools" / version / filename).write_text(script[shell])
+    content = (
+        f'schema_version = 2\n[tools]\n'
+        f'pnpm = {{ aliases = ["pn"], {shell} = {{ path = "{filename}" }} }}\n'
+    )
+    registry.write_text(content)
+
+    # An unapproved file is skipped and reported once, and the other
+    # completions keep working.
+    start = len(terminal.transcript)
+    terminal.command('cd "$FIXTURE/one"')
+    terminal.command("true")
+    report = terminal.transcript[start:]
+    assert report.count(b"would change completions for pn, pnpm") == 1, report
+    terminal.complete("pn run project-", "pn run project-one")
+
+    # Approving it applies the file at the next prompt.
+    start = len(terminal.transcript)
+    terminal.command('"$CLI" trust')
+    assert f"Trusted {registry.resolve()}".encode() in terminal.transcript[start:]
+    terminal.command("true")
+    terminal.complete("pn project-registry-", "pn project-registry-override")
+
+    # The file applies only inside its project.
+    terminal.command('cd "$FIXTURE/outside"')
+    terminal.complete("pn ori", "pn original")
+    terminal.command('cd "$FIXTURE/one"')
+    terminal.complete("pn project-registry-", "pn project-registry-override")
+
+    # An edit revokes approval until it is approved again. It is announced even
+    # though the affected commands match an earlier notice, and only once.
+    start = len(terminal.transcript)
+    registry.write_text(content + "# edited\n")
+    terminal.command("true")
+    terminal.command("true")
+    changed = terminal.transcript[start:]
+    assert changed.count(b"changed since you trusted it") == 1, changed
+    terminal.complete("pn run project-", "pn run project-one")
+    start = len(terminal.transcript)
+    terminal.command('"$CLI" untrust')
+    assert f"Untrusted {registry.resolve()}".encode() in terminal.transcript[start:]
+    registry.unlink()
+    terminal.command("true")
+    terminal.complete("pn run project-", "pn run project-one")
+    terminal.command('cd "$FIXTURE/outside"')
 
 
 def check_zsh_hooks(terminal, root):

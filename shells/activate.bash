@@ -198,6 +198,12 @@ __mise_auto_completions_queue_notice() {
     __mise_auto_completions_pending_notices=${__mise_auto_completions_pending_notices-}${1#*$'\n'}$'\n'
 }
 
+# The plan reports a skipped, untrusted project registry once for each distinct
+# key in a shell session.
+__mise_auto_completions_untrusted() {
+    __mise_auto_completions_queue_notice "notice untrusted-$1"$'\n'"$2"
+}
+
 __mise_auto_completions_show_notices() {
     local previous_status=$?
     if [[ -n ${__mise_auto_completions_pending_notices-} ]]; then

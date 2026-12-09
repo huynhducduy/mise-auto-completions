@@ -175,6 +175,12 @@ function __mise_auto_completions_queue_notice -a header message
     set -ga __mise_auto_completions_pending_notices "$message"
 end
 
+# The plan reports a skipped, untrusted project registry once for each distinct
+# key in a shell session.
+function __mise_auto_completions_untrusted -a key message
+    __mise_auto_completions_queue_notice "notice untrusted-$key" "$message"
+end
+
 function __mise_auto_completions_cd --on-variable PWD
     __mise_auto_completions_refresh
 end

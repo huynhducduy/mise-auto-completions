@@ -1,12 +1,14 @@
-use super::{Result, Shell};
+use super::{trust, Result, Shell};
 use serde::{
     de::{self, Error as _, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer, Serialize,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fmt, fs, io,
+    env, fmt, fs,
+    io::{self, Read},
     marker::PhantomData,
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -225,10 +227,29 @@ pub struct Entry {
     origin: EntryOrigin,
 }
 
+/// The registry layer that supplied an entry or pattern. Later layers win.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Layer {
+    #[default]
+    BuiltIn,
+    Custom,
+    Project,
+}
+
+impl Layer {
+    fn label(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "built-in",
+            Self::Custom => "custom",
+            Self::Project => "project",
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct EntryOrigin {
-    custom: bool,
-    pattern: Option<(String, bool)>,
+    layer: Layer,
+    pattern: Option<(String, Layer)>,
 }
 
 impl Entry {
@@ -270,6 +291,7 @@ impl Entry {
     }
 }
 
+#[derive(Clone)]
 enum Definition {
     Pattern(String),
     Entry(Box<Entry>),
@@ -358,7 +380,7 @@ fn tools_table<'de, D: Deserializer<'de>>(
     keyed_table(d, "tool")
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegistryFile {
     schema_version: u32,
@@ -386,20 +408,24 @@ impl RegistryFile {
         Ok(file)
     }
 
-    fn resolve(mut self, custom: Option<Self>) -> Result<Registry> {
+    /// Apply `layers` on top of this registry in order. A later layer replaces
+    /// tools and patterns with the same key from earlier ones. The layers are
+    /// only borrowed, so a failed attempt can be repeated with fewer of them.
+    fn resolve<'a>(mut self, layers: impl IntoIterator<Item = &'a LayerFile>) -> Result<Registry> {
         let mut registry = Registry::default();
-        let mut custom_tools = BTreeSet::new();
-        let mut custom_patterns = BTreeSet::new();
-        if let Some(custom) = custom {
-            custom_tools.extend(custom.tools.keys().cloned());
-            custom_patterns.extend(custom.patterns.keys().cloned());
-            self.tools.extend(custom.tools);
-            self.patterns.extend(custom.patterns);
+        let mut tool_layers = BTreeMap::new();
+        let mut pattern_layers = BTreeMap::new();
+        for LayerFile { layer, path, file } in layers {
+            registry.custom_paths.push(path.clone());
+            tool_layers.extend(file.tools.keys().map(|tool| (tool.clone(), *layer)));
+            pattern_layers.extend(file.patterns.keys().map(|name| (name.clone(), *layer)));
+            self.tools.extend(file.tools.clone());
+            self.patterns.extend(file.patterns.clone());
         }
 
         for (tool, definition) in self.tools {
             let mut origin = EntryOrigin {
-                custom: custom_tools.contains(&tool),
+                layer: tool_layers.get(&tool).copied().unwrap_or_default(),
                 pattern: None,
             };
             let mut entry = match definition {
@@ -409,8 +435,8 @@ impl RegistryFile {
                         .patterns
                         .get(&pattern)
                         .ok_or_else(|| format!("{tool}: unknown pattern {pattern:?}"))?;
-                    let is_custom = custom_patterns.contains(&pattern);
-                    origin.pattern = Some((pattern, is_custom));
+                    let layer = pattern_layers.get(&pattern).copied().unwrap_or_default();
+                    origin.pattern = Some((pattern, layer));
                     entry.clone()
                 }
                 Definition::Enabled(false) => {
@@ -433,20 +459,44 @@ impl RegistryFile {
     }
 }
 
+/// A parsed registry file applied on top of the built-in registry.
+struct LayerFile {
+    layer: Layer,
+    path: PathBuf,
+    file: RegistryFile,
+}
+
 #[derive(Default)]
 pub struct Registry {
     pub entries: BTreeMap<String, Entry>,
     pub disabled: BTreeSet<String>,
-    pub custom_path: Option<PathBuf>,
+    /// Files applied on top of the built-in registry, lowest precedence first.
+    pub custom_paths: Vec<PathBuf>,
+    /// A project registry file that was skipped because the user has not
+    /// approved its current content.
+    pub untrusted: Option<Untrusted>,
+    /// A project registry file that was skipped because it could not be read:
+    /// its path and a short reason. It was neither trusted nor parsed.
+    pub unreadable_project: Option<(PathBuf, String)>,
+}
+
+/// A skipped project registry file.
+pub struct Untrusted {
+    pub path: PathBuf,
+    /// The user approved an earlier version of this file, so it changed since.
+    pub changed: bool,
+    /// The registry as it would be with the file applied. `None` when the file
+    /// is invalid, so it could not take effect anyway.
+    pub if_trusted: Option<Box<Registry>>,
 }
 
 impl Registry {
     pub fn describe_origin(&self, tool: &str) -> Option<String> {
         let origin = &self.entries.get(tool)?.origin;
-        let layer = if origin.custom { "custom" } else { "built-in" };
+        let layer = origin.layer.label();
         Some(match &origin.pattern {
-            Some((name, custom)) => {
-                let pattern_layer = if *custom { "custom" } else { "built-in" };
+            Some((name, pattern_layer)) => {
+                let pattern_layer = pattern_layer.label();
                 format!("{layer} entry, {pattern_layer} pattern {name:?}")
             }
             None => format!("{layer} entry"),
@@ -458,6 +508,12 @@ impl Registry {
 pub struct CustomRegistryError {
     path: PathBuf,
     source: Box<dyn std::error::Error>,
+}
+
+impl CustomRegistryError {
+    fn new(path: PathBuf, source: Box<dyn std::error::Error>) -> Self {
+        Self { path, source }
+    }
 }
 
 impl fmt::Display for CustomRegistryError {
@@ -472,6 +528,8 @@ impl std::error::Error for CustomRegistryError {
     }
 }
 
+/// Candidate files for the user-wide registry, in precedence order. The first
+/// one that exists is used.
 pub fn custom_paths() -> impl Iterator<Item = PathBuf> {
     let alongside = env::current_exe()
         .ok()
@@ -485,25 +543,258 @@ pub fn custom_paths() -> impl Iterator<Item = PathBuf> {
         .chain(data_home.map(|path| path.join("mise-auto-completions/registry.toml")))
 }
 
-pub fn load() -> Result<Registry> {
-    let embedded = RegistryFile::parse(include_str!("../registry.toml"))?;
-    for path in custom_paths() {
-        let result = match fs::read_to_string(&path) {
-            Ok(content) => {
-                RegistryFile::parse(&content).and_then(|custom| embedded.resolve(Some(custom)))
+/// Name of the per-project registry file.
+pub const PROJECT_FILE: &str = ".mise-auto-completions.toml";
+
+/// Candidate files for the project registry: one per directory from the
+/// working directory up to the home directory, nearest first. The first one
+/// that exists is used. Outside the home directory the walk goes up to the root.
+pub fn project_paths() -> impl Iterator<Item = PathBuf> {
+    env::current_dir().ok().into_iter().flat_map(|cwd| {
+        let home = env::home_dir();
+        // The working directory is a physical path, so a symlinked home
+        // directory only contains it under its resolved name.
+        let home = home.filter(|home| home.is_absolute()).and_then(|home| {
+            if cwd.starts_with(&home) {
+                Some(home)
+            } else {
+                fs::canonicalize(home).ok()
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => Err(error.into()),
-        };
-        return match result {
-            Ok(mut registry) => {
-                registry.custom_path = Some(path);
-                Ok(registry)
-            }
-            Err(source) => Err(CustomRegistryError { path, source }.into()),
-        };
+        });
+        project_candidates(&cwd, home.as_deref())
+    })
+}
+
+/// The project file candidates for `cwd`, nearest first. When `cwd` is inside
+/// `home` (compared by path components), `home` is the last directory checked,
+/// so directories above it, which are shared, cannot supply a file. Otherwise
+/// every ancestor up to the root is checked.
+fn project_candidates(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let top = home.filter(|home| cwd.starts_with(home));
+    let mut candidates = Vec::new();
+    for dir in cwd.ancestors() {
+        candidates.push(dir.join(PROJECT_FILE));
+        if Some(dir) == top {
+            break;
+        }
     }
-    embedded.resolve(None)
+    candidates
+}
+
+/// The project registry file that applies to the working directory. A file
+/// that cannot be read still applies, as a skipped one, so this includes it.
+pub fn find_project_file() -> Option<PathBuf> {
+    project_paths().find(|path| fs::symlink_metadata(path).is_ok())
+}
+
+/// The largest project registry file that is read.
+pub const MAX_PROJECT_FILE_BYTES: u64 = 1024 * 1024;
+
+fn unreadable(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+/// Read a project registry file as UTF-8 text without trusting what the path
+/// names. Anything but a regular file of at most `MAX_PROJECT_FILE_BYTES`
+/// is an error, and a missing file is `ErrorKind::NotFound`.
+pub fn read_project_file(path: &Path) -> io::Result<String> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(if fs::symlink_metadata(path).is_ok() {
+                unreadable("dangling symbolic link")
+            } else {
+                error
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() {
+        return Err(unreadable("not a regular file"));
+    }
+    // Do not block on a FIFO that replaced the file after the check above.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(unreadable("not a regular file"));
+    }
+    let mut content = Vec::new();
+    file.take(MAX_PROJECT_FILE_BYTES + 1)
+        .read_to_end(&mut content)?;
+    if content.len() as u64 > MAX_PROJECT_FILE_BYTES {
+        return Err(unreadable("larger than 1 MiB"));
+    }
+    String::from_utf8(content).map_err(|_| unreadable("not valid UTF-8"))
+}
+
+/// A registry file found among the candidates.
+enum Found {
+    File {
+        path: PathBuf,
+        /// Whether the user approved this content. Always true when trust is
+        /// not required for the layer.
+        trusted: bool,
+        parsed: Result<RegistryFile>,
+    },
+    /// A project file that cannot be used, so it is skipped without a trust
+    /// decision or a parse.
+    Unreadable { path: PathBuf, reason: String },
+}
+
+/// Read the first existing file among `paths`. A project file is read under
+/// `read_project_file`'s limits, a problem skips it instead of failing, and
+/// the result reports whether the user approved its content.
+fn read_layer(paths: impl Iterator<Item = PathBuf>, layer: Layer) -> Result<Option<Found>> {
+    for path in paths {
+        if layer == Layer::Project {
+            let content = match read_project_file(&path) {
+                Ok(content) => content,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Ok(Some(Found::Unreadable {
+                        path,
+                        reason: error.to_string(),
+                    }))
+                }
+            };
+            // Check the bytes that are parsed, so the file cannot change between the two.
+            let trusted = trust::is_trusted(&path, content.as_bytes());
+            let parsed = RegistryFile::parse(&content);
+            return Ok(Some(Found::File {
+                path,
+                trusted,
+                parsed,
+            }));
+        }
+        let content = match fs::read(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(CustomRegistryError::new(path, error.into()).into()),
+        };
+        let parsed = String::from_utf8(content)
+            .map_err(Into::into)
+            .and_then(|content| RegistryFile::parse(&content));
+        return Ok(Some(Found::File {
+            path,
+            trusted: true,
+            parsed,
+        }));
+    }
+    Ok(None)
+}
+
+/// A parsed registry file as a layer. A parse error names `path`.
+fn layer_file(layer: Layer, path: PathBuf, parsed: Result<RegistryFile>) -> Result<LayerFile> {
+    match parsed {
+        Ok(file) => Ok(LayerFile { layer, path, file }),
+        Err(source) => Err(CustomRegistryError::new(path, source).into()),
+    }
+}
+
+fn embedded_registry() -> Result<RegistryFile> {
+    RegistryFile::parse(include_str!("../registry.toml"))
+}
+
+/// Apply `layers` on top of `embedded`. A failure names the file of the first
+/// layer whose addition causes it, or none when the built-in registry is at
+/// fault. The common case resolves once, consuming `embedded`; only a failure
+/// builds the registry again, from `rebuild`, to locate the layer.
+fn resolve_layers(
+    embedded: RegistryFile,
+    layers: &[LayerFile],
+    rebuild: impl Fn() -> RegistryFile,
+) -> Result<Registry> {
+    let source = match embedded.resolve(layers) {
+        Ok(registry) => return Ok(registry),
+        Err(source) => source,
+    };
+    // `layers[..count]` ending in an error means `layers[count - 1]` caused it.
+    for count in 0..layers.len() {
+        if let Err(source) = rebuild().resolve(&layers[..count]) {
+            return Err(match count.checked_sub(1) {
+                Some(last) => CustomRegistryError::new(layers[last].path.clone(), source).into(),
+                None => source,
+            });
+        }
+    }
+    Err(match layers.last() {
+        Some(last) => CustomRegistryError::new(last.path.clone(), source).into(),
+        None => source,
+    })
+}
+
+/// Check that `content` would load as the project registry file `path`, on
+/// top of the built-in registry and the selected custom registry.
+pub fn validate_project_file(path: &Path, content: &str) -> Result<()> {
+    let mut layers = Vec::new();
+    if let Some(Found::File { path, parsed, .. }) = read_layer(custom_paths(), Layer::Custom)? {
+        layers.push(layer_file(Layer::Custom, path, parsed)?);
+    }
+    layers.push(layer_file(
+        Layer::Project,
+        path.to_path_buf(),
+        RegistryFile::parse(content),
+    )?);
+    resolve_layers(embedded_registry()?, &layers, rebuild_embedded)?;
+    Ok(())
+}
+
+/// The built-in registry, which `embedded_registry` already parsed once.
+fn rebuild_embedded() -> RegistryFile {
+    embedded_registry().expect("the built-in registry parsed before")
+}
+
+pub fn load() -> Result<Registry> {
+    let embedded = embedded_registry()?;
+    let mut layers = Vec::new();
+    let mut untrusted = None;
+    let mut unreadable_project = None;
+    for (layer, found) in [
+        (Layer::Custom, read_layer(custom_paths(), Layer::Custom)?),
+        (Layer::Project, read_layer(project_paths(), Layer::Project)?),
+    ] {
+        let (path, trusted, parsed) = match found {
+            None => continue,
+            Some(Found::Unreadable { path, reason }) => {
+                unreadable_project = Some((path, reason));
+                continue;
+            }
+            Some(Found::File {
+                path,
+                trusted,
+                parsed,
+            }) => (path, trusted, parsed),
+        };
+        if !trusted {
+            // Apply nothing from this file. Keep the registry it would produce
+            // so the caller can tell whether skipping it matters.
+            let if_trusted = parsed.ok().and_then(|file| {
+                let file = LayerFile {
+                    layer,
+                    path: path.clone(),
+                    file,
+                };
+                let registry = embedded
+                    .clone()
+                    .resolve(layers.iter().chain([&file]))
+                    .ok()?;
+                Some(Box::new(registry))
+            });
+            untrusted = Some(Untrusted {
+                changed: trust::is_recorded(&path),
+                path,
+                if_trusted,
+            });
+            continue;
+        }
+        layers.push(layer_file(layer, path, parsed)?);
+    }
+    let mut registry = resolve_layers(embedded, &layers, rebuild_embedded)?;
+    registry.untrusted = untrusted;
+    registry.unreadable_project = unreadable_project;
+    Ok(registry)
 }
 
 #[cfg(test)]
@@ -549,7 +840,7 @@ mod tests {
     fn registry_retains_arguments_environments_and_bundled_paths() {
         let entries = RegistryFile::parse(include_str!("../registry.toml"))
             .unwrap()
-            .resolve(None)
+            .resolve([])
             .unwrap()
             .entries;
         let Recipe::Generate(restic) = entries["restic"].recipe(Shell::Zsh, "restic").unwrap()
@@ -794,5 +1085,194 @@ mod tests {
         for name in ["", "-x", ".", "..", "a/b", "../x", "a b", "a\u{e9}"] {
             assert!(!valid_command_name(name), "{name:?}");
         }
+    }
+
+    fn layer(layer: Layer, path: &str, content: &str) -> LayerFile {
+        LayerFile {
+            layer,
+            path: PathBuf::from(path),
+            file: RegistryFile::parse(content).unwrap(),
+        }
+    }
+
+    fn built_in() -> RegistryFile {
+        RegistryFile::parse(include_str!("../registry.toml")).unwrap()
+    }
+
+    /// The error of applying `layers` to the built-in registry.
+    fn layers_error(layers: &[LayerFile]) -> String {
+        resolve_layers(built_in(), layers, built_in)
+            .err()
+            .expect("the layers should be rejected")
+            .to_string()
+    }
+
+    const SHARED_PATTERN: &str = r#"schema_version = 2
+[patterns]
+shared = { zsh = ["{}", "c"] }
+"#;
+
+    #[test]
+    fn resolve_layers_applies_each_layer_on_top() {
+        let layers = [
+            layer(Layer::Custom, "/custom.toml", SHARED_PATTERN),
+            layer(
+                Layer::Project,
+                "/project.toml",
+                "schema_version = 2\n[tools]\nmine = \"shared\"\n",
+            ),
+        ];
+        let registry = resolve_layers(built_in(), &layers, built_in).unwrap();
+        assert_eq!(
+            registry.custom_paths,
+            [Path::new("/custom.toml"), Path::new("/project.toml")]
+        );
+        assert_eq!(
+            registry.describe_origin("mine").unwrap(),
+            "project entry, custom pattern \"shared\""
+        );
+    }
+
+    #[test]
+    fn an_invalid_custom_layer_names_the_custom_file() {
+        let layers = [layer(
+            Layer::Custom,
+            "/custom.toml",
+            "schema_version = 2\n[tools]\nbad = \"nowhere\"\n",
+        )];
+        let error = layers_error(&layers);
+        assert_eq!(error, "/custom.toml: bad: unknown pattern \"nowhere\"");
+    }
+
+    #[test]
+    fn a_project_layer_introducing_an_error_names_the_project_file() {
+        let layers = [
+            layer(Layer::Custom, "/custom.toml", SHARED_PATTERN),
+            layer(
+                Layer::Project,
+                "/project.toml",
+                "schema_version = 2\n[tools]\nmine = \"nowhere\"\n",
+            ),
+        ];
+        let error = layers_error(&layers);
+        assert_eq!(error, "/project.toml: mine: unknown pattern \"nowhere\"");
+    }
+
+    #[test]
+    fn a_project_tool_may_use_a_custom_pattern() {
+        let layers = [
+            layer(Layer::Custom, "/custom.toml", SHARED_PATTERN),
+            layer(
+                Layer::Project,
+                "/project.toml",
+                "schema_version = 2\n[tools]\nmine = \"shared\"\n",
+            ),
+        ];
+        assert!(resolve_layers(built_in(), &layers, built_in).is_ok());
+    }
+
+    #[test]
+    fn a_project_pattern_that_breaks_a_custom_tool_names_the_project_file() {
+        // The custom tool is valid alone. The project pattern replaces the one
+        // it uses with one whose completion name is rejected for that tool.
+        let layers = [
+            layer(
+                Layer::Custom,
+                "/custom.toml",
+                "schema_version = 2\n[patterns]\nshared = { zsh = [\"{}\", \"c\"] }\n\
+                 [tools]\nuser = \"shared\"\n",
+            ),
+            layer(
+                Layer::Project,
+                "/project.toml",
+                "schema_version = 2\n[patterns]\nshared = { zsh = [\"{}\", \"p\"], completion_name = \"a/b\" }\n",
+            ),
+        ];
+        let error = layers_error(&layers);
+        assert!(error.starts_with("/project.toml: user:"), "{error}");
+        assert!(resolve_layers(built_in(), &layers[..1], built_in).is_ok());
+    }
+
+    #[test]
+    fn an_error_in_the_built_in_registry_is_not_attributed() {
+        let broken =
+            || RegistryFile::parse("schema_version = 2\n[tools]\nbroken = \"nowhere\"\n").unwrap();
+        let expected = "broken: unknown pattern \"nowhere\"";
+        let layers = [layer(Layer::Custom, "/custom.toml", "schema_version = 2\n")];
+        for layers in [&layers[..], &[]] {
+            let error = resolve_layers(broken(), layers, broken)
+                .err()
+                .expect("the built-in registry is invalid");
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    fn candidates(cwd: &str, home: Option<&str>) -> Vec<String> {
+        project_candidates(Path::new(cwd), home.map(Path::new))
+            .into_iter()
+            .map(|path| path.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_walk_stops_at_the_home_directory() {
+        assert_eq!(
+            candidates("/home/a/src/app", Some("/home/a")),
+            [
+                "/home/a/src/app/.mise-auto-completions.toml",
+                "/home/a/src/.mise-auto-completions.toml",
+                "/home/a/.mise-auto-completions.toml",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_walk_includes_the_home_directory_itself() {
+        let expected = ["/home/a/.mise-auto-completions.toml"];
+        assert_eq!(candidates("/home/a", Some("/home/a")), expected);
+        assert_eq!(candidates("/home/a", Some("/home/a/")), expected);
+    }
+
+    #[test]
+    fn the_walk_reaches_the_root_outside_the_home_directory() {
+        assert_eq!(
+            candidates("/srv/app", Some("/home/a")),
+            [
+                "/srv/app/.mise-auto-completions.toml",
+                "/srv/.mise-auto-completions.toml",
+                "/.mise-auto-completions.toml",
+            ]
+        );
+        // A home directory below the working directory does not contain it.
+        assert_eq!(candidates("/home", Some("/home/a")).len(), 2);
+    }
+
+    #[test]
+    fn home_directories_are_compared_by_component() {
+        assert_eq!(
+            candidates("/home/ab/app", Some("/home/a")),
+            [
+                "/home/ab/app/.mise-auto-completions.toml",
+                "/home/ab/.mise-auto-completions.toml",
+                "/home/.mise-auto-completions.toml",
+                "/.mise-auto-completions.toml",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_home_walks_to_the_root() {
+        assert_eq!(candidates("/a/b", None).len(), 3);
+    }
+
+    #[test]
+    fn the_root_has_one_candidate() {
+        assert_eq!(candidates("/", None), ["/.mise-auto-completions.toml"]);
+        assert_eq!(
+            candidates("/", Some("/home/a")),
+            ["/.mise-auto-completions.toml"]
+        );
+        // A home directory of `/` contains everything and ends the walk there.
+        assert_eq!(candidates("/a", Some("/")).len(), 2);
     }
 }

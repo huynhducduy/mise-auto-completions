@@ -8,6 +8,7 @@ mod path_state;
 mod registry;
 mod resolve;
 mod script;
+mod trust;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Why `run` stopped: `Silent` exits nonzero without a message (cancelled generation).
@@ -61,6 +62,10 @@ enum Action {
         #[command(subcommand)]
         command: RegistryAction,
     },
+    /// Allow the nearest project registry file, `.mise-auto-completions.toml`, as it is now.
+    Trust,
+    /// Withdraw approval for the nearest project registry file.
+    Untrust,
     /// Locate or generate the script for a registration from the current shell.
     #[command(hide = true)]
     Script {
@@ -105,7 +110,7 @@ impl DiagnoseArgs {
 
 #[derive(Subcommand)]
 enum RegistryAction {
-    /// Validate the built-in registry and the selected custom registry.
+    /// Validate the built-in, custom, and project registries and report skipped files.
     Check,
 }
 
@@ -135,6 +140,13 @@ impl std::fmt::Display for Shell {
             Self::Zsh => "zsh",
         })
     }
+}
+
+fn project_file_missing() -> String {
+    format!(
+        "no {} in the current directory or its parents",
+        registry::PROJECT_FILE
+    )
 }
 
 fn run(action: Action) -> std::result::Result<(), Failure> {
@@ -191,10 +203,36 @@ fn run(action: Action) -> std::result::Result<(), Failure> {
         }
         Action::Registry {
             command: RegistryAction::Check,
-        } => match registry::load()?.custom_path {
-            Some(path) => writeln!(out, "Registry valid ({})", path.display())?,
-            None => writeln!(out, "Registry valid (built-in)")?,
-        },
+        } => {
+            let registry = registry::load()?;
+            if registry.custom_paths.is_empty() {
+                writeln!(out, "Registry valid (built-in)")?;
+            } else {
+                let files: Vec<_> = registry
+                    .custom_paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                writeln!(out, "Registry valid ({})", files.join(", "))?;
+            }
+            if let Some(untrusted) = registry.untrusted {
+                writeln!(out, "Skipped {}: not trusted", untrusted.path.display())?;
+            }
+            if let Some((path, reason)) = registry.unreadable_project {
+                writeln!(out, "Skipped {}: {reason}", path.display())?;
+            }
+        }
+        Action::Trust => {
+            let file = registry::find_project_file().ok_or_else(project_file_missing)?;
+            let digest = trust::trust(&file)?;
+            eprintln!("sha256 {digest}");
+            writeln!(out, "Trusted {}", file.display())?;
+        }
+        Action::Untrust => {
+            let file = registry::find_project_file().ok_or_else(project_file_missing)?;
+            trust::untrust(&file)?;
+            writeln!(out, "Untrusted {}", file.display())?;
+        }
         Action::Script {
             name,
             visible,

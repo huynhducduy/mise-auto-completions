@@ -1,10 +1,12 @@
 use super::{ctx, registry, Result, Shell};
 use rustix::fs::{accessat, Access, AtFlags, CWD};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{btree_map::Entry, BTreeMap},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     env, fmt,
     io::{self, Read, Seek, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::OnceLock,
@@ -617,13 +619,208 @@ fn render_offer(
     }
 }
 
+/// What a registry registers for one tool and shell: the fields that decide
+/// the offer, and the active installs it applies to.
+#[derive(PartialEq, Eq)]
+struct Registration<'a> {
+    /// `Recipe` has no `PartialEq` and lives in `registry.rs`, so the expanded
+    /// recipe is compared through its `Debug` text. Its maps are ordered, so
+    /// the text is deterministic.
+    recipe: String,
+    canonical: &'a str,
+    aliases: BTreeSet<&'a str>,
+    provided_by: Option<&'a str>,
+    requires: Option<&'a str>,
+    installs: BTreeSet<(&'a Path, &'a str)>,
+}
+
+impl<'a> Registration<'a> {
+    /// `None` when `registry` registers nothing for `tool` in `shell`: no
+    /// entry, no recipe for the shell, or no active install. Only the entries
+    /// and the inventory are read, so a registry from an untrusted file is
+    /// never probed.
+    fn of(
+        shell: Shell,
+        tool: &'a str,
+        inventory: &'a Inventory,
+        registry: &'a registry::Registry,
+    ) -> Option<Self> {
+        let entry = registry.entries.get(tool)?;
+        let recipe = entry.recipe(shell, tool)?;
+        let installs: BTreeSet<_> = active_installs(tool, entry, inventory, registry)
+            .into_iter()
+            .map(|install| (install.install_path.as_path(), install.version.as_str()))
+            .collect();
+        if installs.is_empty() {
+            return None;
+        }
+        Some(Self {
+            recipe: format!("{recipe:?}"),
+            canonical: entry.completion_name.as_deref().unwrap_or(tool),
+            aliases: entry.aliases.iter().map(String::as_str).collect(),
+            provided_by: entry.provided_by.as_deref(),
+            requires: entry.requires.as_deref(),
+            installs,
+        })
+    }
+
+    fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        std::iter::once(self.canonical).chain(self.aliases.iter().copied())
+    }
+}
+
+/// Commands whose registration would differ if the skipped project registry
+/// were trusted.
+///
+/// This compares the two registries' entries and mise's active tools, all
+/// already in memory. It must not call `offers`, `selected_binary`, `which`,
+/// `find_in_dirs`, `bundled_source` or `select_source` for `if_trusted`: those
+/// look up PATH, spawn `mise which` and scan install directories, and the names
+/// they would use (a generator program, `requires`, aliases, a bundled path)
+/// come from a file the user has not approved. The comparison cannot tell that
+/// a command's binary or bundled completion turns out to be unavailable, so it
+/// can name a command that the file would not register after all.
+fn untrusted_effects(
+    shell: Shell,
+    inventory: &Inventory,
+    registry: &registry::Registry,
+) -> Vec<String> {
+    let Some(if_trusted) = registry
+        .untrusted
+        .as_ref()
+        .and_then(|untrusted| untrusted.if_trusted.as_deref())
+    else {
+        return Vec::new();
+    };
+    // A disabled tool has no entry, so it needs no key of its own. Disabling
+    // or adding an exact entry changes which installs another tool's entry
+    // applies to, and `Registration::installs` records that.
+    let tools: BTreeSet<&str> = registry
+        .entries
+        .keys()
+        .chain(if_trusted.entries.keys())
+        .map(String::as_str)
+        .collect();
+    let mut names = BTreeSet::new();
+    for tool in tools {
+        let current = Registration::of(shell, tool, inventory, registry);
+        let proposed = Registration::of(shell, tool, inventory, if_trusted);
+        if current != proposed {
+            names.extend(
+                [&current, &proposed]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(Registration::names)
+                    .map(str::to_owned),
+            );
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// `text` with every control and invisible formatting character, and every
+/// backslash, written as an escape sequence, so an escape in the output is
+/// never ambiguous. A project directory name is attacker-controlled, so it must
+/// not reach a plan line, which the fish hook splits at newlines, or a terminal
+/// as raw bytes. Other characters, such as non-ASCII letters, stay as they are.
+fn printable(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        // Bidirectional controls, zero-width characters and the byte order mark
+        // are format characters, not control characters, but can disguise text.
+        let invisible = matches!(
+            c,
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+        );
+        if c.is_control() || invisible || c == '\\' {
+            escaped.extend(c.escape_default());
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
+}
+
+/// The plan line that reports a skipped project registry. Each hook defines
+/// `__mise_auto_completions_untrusted`, but a shell that sourced an older copy
+/// of the hook does not, so the call is guarded and a missing function is
+/// ignored without output. The guard is an `if` with no `else`, which succeeds
+/// when it skips the call, so `set -e` in a user's shell does not trip on it.
+/// zsh and bash evaluate the whole plan as one string, so their `if` spans
+/// three lines and the call keeps a line that starts with the function name.
+/// Fish evaluates the plan one line at a time, so its `if` fits on one line.
+fn untrusted_line(shell: Shell, key: &str, message: &str) -> String {
+    let call = format!(
+        "__mise_auto_completions_untrusted {key} {}",
+        shell.quote(message)
+    );
+    match shell {
+        Shell::Zsh => {
+            format!("if (( $+functions[__mise_auto_completions_untrusted] )); then\n{call}\nfi")
+        }
+        Shell::Bash => {
+            format!("if declare -F __mise_auto_completions_untrusted >/dev/null; then\n{call}\nfi")
+        }
+        Shell::Fish => {
+            format!("if functions -q __mise_auto_completions_untrusted; {call}; end")
+        }
+    }
+}
+
 pub fn plan(out: &mut impl Write, shell: Shell, explain: bool) -> Result<()> {
     let registry = registry::load()?;
     let (mise, inventory) = inventory()?;
     if explain {
-        match &registry.custom_path {
-            Some(path) => writeln!(out, "registry: built-in + {}", path.display())?,
-            None => writeln!(out, "registry: built-in")?,
+        write!(out, "registry: built-in")?;
+        for path in &registry.custom_paths {
+            write!(out, " + {}", path.display())?;
+        }
+        writeln!(out)?;
+        if let Some((path, reason)) = &registry.unreadable_project {
+            let path = printable(&path.to_string_lossy());
+            writeln!(out, "skip {path}: {}", printable(reason))?;
+        }
+    }
+    if let Some(untrusted) = &registry.untrusted {
+        let affected = untrusted_effects(shell, &inventory, &registry);
+        let path = printable(&untrusted.path.to_string_lossy());
+        let status = if untrusted.changed {
+            "changed since you trusted it"
+        } else {
+            "not trusted"
+        };
+        if explain {
+            write!(out, "skip {path}: {status}")?;
+            if !affected.is_empty() {
+                write!(
+                    out,
+                    "; would change completions for {}",
+                    printable(&affected.join(", "))
+                )?;
+            }
+            writeln!(out)?;
+        } else if !affected.is_empty() {
+            // The hook shows this once per shell session for each distinct
+            // set of affected commands, so it speaks up when mise's active
+            // tools change what the file would do, not at every prompt.
+            let mut key = Sha256::new();
+            key.update(untrusted.path.as_os_str().as_bytes());
+            // An edit after approval is a new event even when it affects the
+            // same commands as before.
+            key.update([u8::from(untrusted.changed)]);
+            for name in &affected {
+                key.update([0]);
+                key.update(name.as_bytes());
+            }
+            let message = format!(
+                "mise-auto-completions: skipped {path}: {status}. It would change completions for {}. Review it, then run `mise-auto-completions trust`.",
+                printable(&affected.join(", "))
+            );
+            writeln!(
+                out,
+                "{}",
+                untrusted_line(shell, &format!("{:x}", key.finalize()), &message)
+            )?;
         }
     }
     let offers = offers(out, shell, explain, &mise, &inventory, &registry)?;
@@ -673,6 +870,18 @@ pub fn plan(out: &mut impl Write, shell: Shell, explain: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_escapes_controls_and_keeps_text() {
+        assert_eq!(
+            printable("a\nb\r\x1b[0m\u{9b}\\n\u{202e}"),
+            "a\\nb\\r\\u{1b}[0m\\u{9b}\\\\n\\u{202e}"
+        );
+        assert_eq!(
+            printable("caf\u{e9} \u{4e2d}\u{6587} 'q' $(x)"),
+            "caf\u{e9} \u{4e2d}\u{6587} 'q' $(x)"
+        );
+    }
 
     #[test]
     fn backoff_doubles_to_the_cap_and_respects_the_deadline() {
