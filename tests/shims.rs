@@ -177,7 +177,7 @@ fn shims_resolve_through_one_bin_paths_call() {
         assert!(!out.contains("skip"), "{out}");
         for name in ["yq", "pnpm", "pn"] {
             assert!(
-                out.contains(&format!("__mac_offer '{name}' "))
+                out.contains(&format!("__mise_auto_completions_offer '{name}' "))
                     || out.contains(&format!("use {name} (")),
                 "{name} missing from {out}"
             );

@@ -332,7 +332,7 @@ def check_tab(cli, shell, releases):
 def check_zsh_hooks(terminal, root):
     log = root / "refresh-log"
     executable(root / "logged-cli", 'echo "$1" >> "$FIXTURE/refresh-log"\nexec "$CLI" "$@"')
-    terminal.command('__mac_bin="$FIXTURE/logged-cli"')
+    terminal.command('__mise_auto_completions_bin="$FIXTURE/logged-cli"')
     terminal.command('cd "$FIXTURE/outside"')
     # The real preexec hook defers both directory changes to the precmd that follows.
     log.unlink(missing_ok=True)

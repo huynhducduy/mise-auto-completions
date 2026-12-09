@@ -32,7 +32,7 @@ function settle_then_idle
     test (plan_runs) -eq $runs; and test ! -s "$err"
 end
 function planned
-    string match -q '*__mac_candidates*' -- (complete -c pnpm)
+    string match -q '*__mise_auto_completions_candidates*' -- (complete -c pnpm)
 end
 mise activate fish | source
 "$CLI" activate fish | source

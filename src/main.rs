@@ -147,17 +147,17 @@ fn run(action: Action) -> std::result::Result<(), Failure> {
             match shell {
                 Shell::Fish => writeln!(
                     out,
-                    "set -g __mac_bin {quoted}\n{}",
+                    "set -g __mise_auto_completions_bin {quoted}\n{}",
                     include_str!("../shells/activate.fish")
                 )?,
                 Shell::Zsh => writeln!(
                     out,
-                    "typeset -g __mac_bin={quoted}\n{}",
+                    "typeset -g __mise_auto_completions_bin={quoted}\n{}",
                     include_str!("../shells/activate.zsh")
                 )?,
                 Shell::Bash => writeln!(
                     out,
-                    "__mac_bin={quoted}\n{}",
+                    "__mise_auto_completions_bin={quoted}\n{}",
                     include_str!("../shells/activate.bash")
                 )?,
             }

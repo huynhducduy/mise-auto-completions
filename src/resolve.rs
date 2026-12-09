@@ -609,7 +609,7 @@ fn render_offer(
         ))
     } else {
         Ok(format!(
-            "__mac_offer {} {} {}",
+            "__mise_auto_completions_offer {} {} {}",
             shell.quote(name),
             shell.quote(&selection.canonical),
             shell.quote(&json)
@@ -892,7 +892,7 @@ mod render_offer_tests {
         for explain in [false, true] {
             assert!(render_offer(Shell::Bash, explain, "bad", "bad", &bad, "").is_err());
             let line = render_offer(Shell::Bash, explain, "good", "good", &good, "").unwrap();
-            assert!(line.starts_with(if explain { "use good" } else { "__mac_offer" }));
+            assert!(line.starts_with(if explain { "use good" } else { "__mise_auto_completions_offer" }));
         }
     }
 }
