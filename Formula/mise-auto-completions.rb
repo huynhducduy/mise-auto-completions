@@ -1,8 +1,8 @@
 class MiseAutoCompletions < Formula
   desc "Activate version-aware shell completions for tools selected by mise"
   homepage "https://github.com/huynhducduy/mise-auto-completions"
-  url "https://github.com/huynhducduy/mise-auto-completions/archive/refs/tags/v0.2.0.tar.gz"
-  sha256 "7785d1fd445756d0724bea68788488f9bb0486b0552885792d2e74fe12fecf50"
+  url "https://github.com/huynhducduy/mise-auto-completions/archive/refs/tags/v0.3.0.tar.gz"
+  sha256 "611d8816fd341bf8b4e422769e5b492fae262ed422862afa04e8896a2833cf35"
   license "MIT"
   head "https://github.com/huynhducduy/mise-auto-completions.git", branch: "main"
 
