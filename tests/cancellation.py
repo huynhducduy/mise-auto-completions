@@ -51,7 +51,10 @@ def check_cancellation(root, cli, shell, binary):
                 except ProcessLookupError:
                     pass
 
-        terminal.command(f'\x15"$CLI" diagnose {shell} pn', "Status: no recorded attempt")
+        # Bash 5.2 on macOS can drop the first character of the command
+        # submitted after interrupted completion. Submit an empty line in Bash.
+        clear_input = "\x15\n" if shell == "bash" else "\x15"
+        terminal.command(f'{clear_input}"$CLI" diagnose {shell} pn', "Status: no recorded attempt")
         assert b"completion failed" not in terminal.transcript, terminal.transcript
         assert b"completion timed out" not in terminal.transcript, terminal.transcript
         assert b"Killed by signal" not in terminal.transcript, terminal.transcript
